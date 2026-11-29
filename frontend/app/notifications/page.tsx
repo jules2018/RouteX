@@ -11,9 +11,21 @@ export default function NotificationsPage() {
 
     if (!passenger?.id) return;
 
-    fetch(`${API_URL}/notifications/${passenger.id}`)
-      .then((res) => res.json())
-      .then((data) => setNotifications(data));
+    fetch(`${API_URL}/notifications/${passenger.id}`, {
+      cache: "no-store",
+      headers: {
+        Authorization: `Bearer ${passenger.token || ""}`,
+      },
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error("Unable to load notifications.");
+        return res.json();
+      })
+      .then((data) => setNotifications(Array.isArray(data) ? data : []))
+      .catch((error) => {
+        console.error("NOTIFICATIONS ERROR:", error);
+        setNotifications([]);
+      });
   }, []);
 
   return (

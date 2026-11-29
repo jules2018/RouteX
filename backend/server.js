@@ -2116,7 +2116,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
 // - fare_amount
 // ============================================================
 
-app.post("/bookings/:id/confirm-pickup-location", async (req, res) => {
+app.post("/bookings/:id/confirm-pickup-location", authenticatePackagePassenger, async (req, res) => {
   try {
     const bookingId = req.params.id;
 
@@ -2129,7 +2129,7 @@ app.post("/bookings/:id/confirm-pickup-location", async (req, res) => {
     // Validate GPS coordinates
     // --------------------------------------------------------
 
-    if (!Number.isFinite(confirmedLat) || !Number.isFinite(confirmedLng)) {
+    if (lat == null || lng == null || String(lat).trim() === "" || String(lng).trim() === "" || !Number.isFinite(confirmedLat) || !Number.isFinite(confirmedLng) || Math.abs(confirmedLat) > 90 || Math.abs(confirmedLng) > 180) {
       return res.status(400).json({
         error: "Valid pickup GPS coordinates are required.",
       });
@@ -2149,10 +2149,10 @@ app.post("/bookings/:id/confirm-pickup-location", async (req, res) => {
         pickup_lat,
         pickup_lng
       FROM trip_bookings
-      WHERE id = $1
+      WHERE id = $1 AND passenger_id = $2
       LIMIT 1
       `,
-      [bookingId],
+      [bookingId, req.authenticatedPassengerId],
     );
 
     if (bookingResult.rows.length === 0) {
@@ -2180,7 +2180,14 @@ app.post("/bookings/:id/confirm-pickup-location", async (req, res) => {
         confirmed_pickup_lat = $1,
         confirmed_pickup_lng = $2,
         pickup_location_confirmed_at = NOW()
-      WHERE id = $3
+      WHERE id = $3 AND passenger_id = $4
+        AND ride_type = 'scheduled'
+        AND trip_status IN ('Scheduled', 'Waiting', 'Accepted')
+        AND booking_status IN ('Scheduled', 'Waiting', 'Accepted')
+        AND started_at IS NULL
+        AND completed_at IS NULL
+        AND pickup_location_confirmed_at IS NULL
+        AND (expires_at IS NULL OR expires_at > NOW())
       RETURNING
         id,
         ride_type,
@@ -2192,13 +2199,18 @@ app.post("/bookings/:id/confirm-pickup-location", async (req, res) => {
         confirmed_pickup_lng,
         pickup_location_confirmed_at
       `,
-      [confirmedLat, confirmedLng, bookingId],
+      [confirmedLat, confirmedLng, bookingId, req.authenticatedPassengerId],
     );
+
+    if (result.rowCount !== 1) {
+      return res.status(409).json({
+        error: "Pickup location is already confirmed or this ride no longer allows pickup confirmation.",
+      });
+    }
 
     console.log("SCHEDULED PICKUP GPS CONFIRMED:", {
       booking_id: bookingId,
-      confirmed_pickup_lat: confirmedLat,
-      confirmed_pickup_lng: confirmedLng,
+
     });
 
     return res.json({
@@ -2332,9 +2344,9 @@ async function releaseScheduledBookings() {
 }
 
 // Passenger scheduled rides.
-app.get("/passenger-scheduled-bookings/:passengerId", async (req, res) => {
+app.get("/passenger-scheduled-bookings/:passengerId", authenticatePackagePassenger, async (req, res) => {
   try {
-    const { passengerId } = req.params;
+    const passengerId = req.authenticatedPassengerId; if (Number(req.params.passengerId) !== passengerId) return res.status(403).json({ error: "Access denied." });
 
     await releaseScheduledBookings();
 
@@ -4963,9 +4975,9 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
   }
 });
 
-app.get("/notifications/:userId", async (req, res) => {
+app.get("/notifications/:userId", authenticatePackagePassenger, async (req, res) => {
   try {
-    const { userId } = req.params;
+    const userId = req.authenticatedPassengerId; if (Number(req.params.userId) !== userId) return res.status(403).json({ error: "Access denied." });
 
     const result = await pool.query(
       `
@@ -7068,7 +7080,7 @@ function authenticatePackagePassenger(req, res, next) {
   }
   const match = /^Bearer (.+)$/i.exec(String(req.headers.authorization || ""));
   if (!match) {
-    return res.status(401).json({ error: "Please sign in to request package delivery." });
+    return res.status(401).json({ error: "Please sign in to continue." });
   }
   try {
     const identity = jwt.verify(match[1], secret, { algorithms: ["HS256"] });
@@ -8327,9 +8339,9 @@ app.get("/passenger-trips/:id", async (req, res) => {
   }
 });
 
-app.get("/passenger-bookings/:id", async (req, res) => {
+app.get("/passenger-bookings/:id", authenticatePackagePassenger, async (req, res) => {
   try {
-    const passengerId = req.params.id;
+    const passengerId = req.authenticatedPassengerId; if (Number(req.params.id) !== passengerId) return res.status(403).json({ error: "Access denied." });
 
     // Mark waiting bookings as expired after 10 minutes
     await pool.query(
@@ -8403,7 +8415,7 @@ app.get(
   authenticatePackagePassenger,
   async (req, res) => {
     try {
-      const { passengerId, bookingId } = req.params;
+      const { bookingId } = req.params; const passengerId = req.authenticatedPassengerId; if (Number(req.params.passengerId) !== passengerId) return res.status(403).json({ error: "Access denied." });
 
       const result = await pool.query(
         `
@@ -8456,9 +8468,9 @@ app.get(
 );
 const PORT = process.env.PORT || 5000;
 
-app.post("/driver-reviews", async (req, res) => {
+app.post("/driver-reviews", authenticatePackagePassenger, async (req, res) => {
   try {
-    const { booking_id, passenger_id, rating, review_text } = req.body;
+    const { booking_id, rating, review_text } = req.body; const passenger_id = req.authenticatedPassengerId; if (req.body.passenger_id != null && Number(req.body.passenger_id) !== passenger_id) return res.status(403).json({ error: "Access denied." });
 
     // Check that this was a completed trip
     // belonging to this passenger and that a driver was assigned.

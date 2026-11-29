@@ -869,7 +869,7 @@ if (rideType === "scheduled") {
         const response = await fetch(
           `${API_URL}/passenger-bookings/${passenger.id}`,
 
-          { cache: "no-store" },
+          { cache: "no-store", headers: { Authorization: `Bearer ${JSON.parse(localStorage.getItem("passenger") || "{}")?.token || ""}` } },
         );
 
         if (response.ok) {

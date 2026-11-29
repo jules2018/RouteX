@@ -174,7 +174,7 @@ export default function PassengerPortalPage() {
     try {
       const response = await fetch(
         `${API_URL}/passenger-scheduled-bookings/${passengerId}`,
-        { cache: "no-store" },
+        { cache: "no-store", headers: { Authorization: `Bearer ${JSON.parse(localStorage.getItem("passenger") || "{}")?.token || ""}` } },
       );
       const data = await response.json();
       if (!response.ok) {
@@ -229,6 +229,7 @@ export default function PassengerPortalPage() {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
+                Authorization: `Bearer ${JSON.parse(localStorage.getItem("passenger") || "{}")?.token || ""}`,
               },
               body: JSON.stringify({
                 lat,
@@ -382,6 +383,7 @@ export default function PassengerPortalPage() {
     try {
       const response = await fetch(
         `${API_URL}/passenger-bookings/${passengerId}/${bookingId}/driver-location`,
+        { cache: "no-store", headers: { Authorization: `Bearer ${JSON.parse(localStorage.getItem("passenger") || "{}")?.token || ""}` } },
       );
 
       if (!response.ok) {
@@ -461,6 +463,7 @@ export default function PassengerPortalPage() {
         `${API_URL}/passenger-bookings/${passengerId}`,
         {
           cache: "no-store",
+          headers: { Authorization: `Bearer ${JSON.parse(localStorage.getItem("passenger") || "{}")?.token || ""}` },
         },
       );
 
@@ -576,6 +579,7 @@ export default function PassengerPortalPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Authorization: `Bearer ${JSON.parse(localStorage.getItem("passenger") || "{}")?.token || ""}`,
         },
         body: JSON.stringify({
           booking_id: trip.id,
@@ -1396,7 +1400,9 @@ export default function PassengerPortalPage() {
               </div>
 
               {/* SCHEDULED RIDE PICKUP CONFIRMATION */}
-              {activeScheduledRide && (
+              {activeScheduledRide &&
+                (String(activeScheduledRide.trip_status || activeScheduledRide.booking_status || "").trim().toLowerCase() === "accepted" ||
+                  Boolean(activeScheduledRide.pickup_location_confirmed_at)) && (
                 <>
                   {!activeScheduledRide.pickup_location_confirmed_at ? (
                     <div className="mt-4 rounded-[17px] bg-white p-4 shadow-[5px_5px_12px_rgba(0,0,0,0.08),-5px_-5px_12px_rgba(255,255,255,1)] dark:bg-[#22252e] dark:shadow-[6px_6px_14px_rgba(0,0,0,0.48),-5px_-5px_12px_rgba(255,255,255,0.035)]">
