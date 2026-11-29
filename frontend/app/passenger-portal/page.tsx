@@ -794,7 +794,10 @@ export default function PassengerPortalPage() {
     ) || null;
 
   const waitingTrips = trips.filter(
-    (trip) => normalizedStatus(trip) === "waiting",
+    (trip) =>
+      normalizedStatus(trip) === "waiting" &&
+      String((trip as any).ride_type || "").trim().toLowerCase() !== "scheduled" &&
+      !(trip as any).scheduled_pickup_at,
   );
 
   const completedTrips = trips.filter(
