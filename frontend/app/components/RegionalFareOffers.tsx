@@ -2,17 +2,18 @@
 import { useEffect, useRef, useState } from "react";
 import { API_URL } from "../lib/api";
 
-type FareOffer = { id: number; driver_id: number; offered_fare: number; response: string; status: string };
-type FareRequest = { id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[] };
+type FareOffer = { id: number; driver_id: number; offered_fare: number; response: string; status: string; loyalty_discount?: number; passenger_amount?: number };
+type FareRequest = { id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[]; loyalty_discount?: number; expected_loyalty_discount?: number | string | null; booking_id?: number | string | null };
 const headers = (token: string) => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
 const MIN_OFFER = 20;
 const MAX_OFFER = 10000;
 const OFFER_STEP = 5;
 const clampOffer = (value: number) => Math.min(MAX_OFFER, Math.max(MIN_OFFER, Math.round(value / OFFER_STEP) * OFFER_STEP));
 
-export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { suggestedFare: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
+export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { suggestedFare: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
   const [amount, setAmount] = useState(() => clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : MIN_OFFER));
   const [request, setRequest] = useState<FareRequest | null>(null);
+  const trackedRequestId = useRef<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmingOfferId, setConfirmingOfferId] = useState<number | null>(null);
@@ -24,7 +25,16 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
   const [revising, setRevising] = useState(false);
   const token = () => { try { return JSON.parse(localStorage.getItem("passenger") || "null")?.token || ""; } catch { return ""; } };
 
-  useEffect(() => { setAmount(clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : MIN_OFFER)); }, [suggestedFare]);
+  useEffect(() => {
+    if (request?.status === "open") {
+      setAmount(clampOffer(Number(request.passenger_offer)));
+      return;
+    }
+
+    setAmount(clampOffer(
+      Number.isFinite(suggestedFare) ? suggestedFare : MIN_OFFER
+    ));
+  }, [suggestedFare, request?.id, request?.status, request?.passenger_offer]);
   useEffect(() => {
     let active = true;
     const refresh = async () => {
@@ -33,7 +43,43 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
         const r = await fetch(`${API_URL}/regional-fare-requests/mine`, { headers: headers(t), cache: "no-store" });
         if (!r.ok) return;
         const data = await r.json();
-        if (active && Array.isArray(data)) setRequest(data.find((x: FareRequest) => x.status === "open" && new Date(x.expires_at).getTime() > Date.now()) || null);
+        if (active && Array.isArray(data)) {
+          const openRequest = data.find(
+            (x: FareRequest) =>
+              x.status === "open" &&
+              new Date(x.expires_at).getTime() > Date.now()
+          ) || null;
+
+          const trackedId = trackedRequestId.current;
+
+          if (trackedId !== null) {
+            const confirmed = data.find(
+              (x: FareRequest) =>
+                Number(x.id) === trackedId &&
+                x.status === "confirmed"
+            );
+
+            const bookingId = Number(confirmed?.booking_id);
+
+            if (
+              confirmed &&
+              Number.isSafeInteger(bookingId) &&
+              bookingId > 0
+            ) {
+              active = false;
+              setConfirmedBookingId(bookingId);
+              window.location.href =
+                `/passenger-portal?booking=${bookingId}`;
+              return;
+            }
+          }
+
+          if (openRequest) {
+            trackedRequestId.current = Number(openRequest.id);
+          }
+
+          setRequest(openRequest);
+        }
       } catch { /* retry on next poll */ }
     };
     void refresh();
@@ -41,6 +87,11 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
     const clockTimer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => { active = false; window.clearInterval(pollTimer); window.clearInterval(clockTimer); };
   }, []);
+
+  const availableLoyalty = Number(request?.loyalty_discount ?? loyaltyDiscount);
+  const expectedDiscount = Number.isFinite(availableLoyalty) &&
+    availableLoyalty > 0 && availableLoyalty <= amount
+    ? availableLoyalty : 0;
 
   const searching = Boolean(request?.status === "open" && new Date(request.expires_at).getTime() > now);
   const secondsLeft = searching && request ? Math.max(0, Math.ceil((new Date(request.expires_at).getTime() - now) / 1000)) : 0;
@@ -70,6 +121,7 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
       const response = await fetch(`${API_URL}/regional-fare-requests/${request.id}/cancel`, { method: "POST", headers: headers(t) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Unable to cancel fare request.");
+      trackedRequestId.current = null;
       setRequest(null);
     } catch (e) { setError(e instanceof Error ? e.message : "Unable to cancel fare request."); }
     finally { setCancelling(false); }
@@ -85,10 +137,11 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
     try {
       const r = await fetch(`${API_URL}/regional-fare-requests`, {
         method: "POST", headers: headers(t),
-        body: JSON.stringify({ fare_quote_token: quoteToken, pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount }),
+        body: JSON.stringify({ fare_quote_token: quoteToken, pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount }),
       });
       const data = await r.json();
       if (!r.ok) throw Error(data.error || "Could not submit offer.");
+      trackedRequestId.current = Number(data.id);
       setRequest({ ...data, offers: [] });
       setAmount(Number(data.passenger_offer));
     } catch (e) { setError(e instanceof Error ? e.message : "Request failed."); }
@@ -97,20 +150,21 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
 
   async function reviseOffer() {
     if (!request || revising || cancelling || confirmingOfferId !== null) return;
-    if (amount === Number(request.passenger_offer)) { setError('Choose a different fare first.'); return; }
+    if (amount === Number(request.passenger_offer) && request.expected_loyalty_discount != null && Number(request.expected_loyalty_discount) === expectedDiscount) { setError('Choose a different fare first.'); return; }
     const t=token(); if (!t) { setError('Please sign in again.'); return; }
     setRevising(true);setError('');
     try {
       const r=await fetch(`${API_URL}/regional-fare-requests/${request.id}/revise`, {
-        method:'POST',headers:headers(t),body:JSON.stringify({passenger_offer:amount})
+        method:'POST',headers:headers(t),body:JSON.stringify({passenger_offer:amount,expected_loyalty_discount:expectedDiscount})
       });
       const data=await r.json();if (!r.ok) throw new Error(data.error || 'Unable to revise offer.');
-      setRequest(old=>old?{...old,passenger_offer:Number(data.passenger_offer),offers:[]}:old);
+      setRequest(old=>old?{...old,...data,passenger_offer:Number(data.passenger_offer),offers:data.fare_changed === false ? old.offers : []}:old);
     } catch(e) {setError(e instanceof Error?e.message:'Unable to revise offer.');}
     finally {setRevising(false);}
   }
 
-  async function confirmOffer(offerId: number) {
+  async function confirmOffer(offer: FareOffer) {
+    const offerId = offer.id;
     if (!request || confirmingOfferId !== null) return;
     const t = token();
     if (!t) { setError("Please sign in again."); return; }
@@ -118,7 +172,7 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
     setConfirmingOfferId(offerId);
     try {
       const r = await fetch(`${API_URL}/regional-fare-requests/${request.id}/confirm`, {
-        method: "POST", headers: headers(t), body: JSON.stringify({ offer_id: offerId }),
+        method: "POST", headers: headers(t), body: JSON.stringify({ offer_id: offerId, expected_fare: Number(offer.offered_fare), expected_loyalty_discount: Number(offer.loyalty_discount || 0) }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || "Unable to confirm booking.");
@@ -213,14 +267,59 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
               <div aria-live="polite" aria-label={`Revised fare R${amount.toFixed(2)}`} className="flex h-[64px] min-w-0 items-center justify-center rounded-[20px] bg-[#e1e6ef] px-1 text-[23px] font-extrabold tracking-tight text-[#263750] tabular-nums shadow-[inset_5px_5px_11px_#c2cad6,inset_-5px_-5px_11px_#ffffff] dark:bg-[#1e293a] dark:text-white dark:shadow-[inset_5px_5px_11px_#111827,inset_-5px_-5px_11px_#35445c]">R{amount.toFixed(2)}</div>
               <button type="button" aria-label="Increase revised fare" disabled={revising || amount>=MAX_OFFER} onClick={()=>setAmount(v=>Math.min(MAX_OFFER,v+5))} className="flex h-[58px] items-center justify-center rounded-[19px] bg-[#e9edf5] text-[27px] font-semibold text-[#263750] shadow-[6px_6px_13px_#c4cdda,-6px_-6px_13px_#ffffff] transition active:scale-95 active:shadow-[inset_4px_4px_9px_#c4cdda,inset_-4px_-4px_9px_#ffffff] disabled:opacity-40 dark:bg-[#29364b] dark:text-white dark:shadow-[5px_5px_12px_#151d2c,-5px_-5px_12px_#394a64]">+</button>
             </div>
-            <button type="button" onClick={reviseOffer} disabled={revising || cancelling || confirmingOfferId!==null || amount===Number(request.passenger_offer)} className="mt-5 w-full rounded-[18px] bg-[#f15a36] px-4 py-4 text-[12px] font-bold text-white shadow-[5px_6px_14px_rgba(216,75,43,0.27),-3px_-3px_10px_rgba(255,255,255,0.75)] transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 dark:shadow-[5px_6px_14px_#121b2a]">{revising?'Sending revised fare…':'Send revised fare to drivers'}</button>
+            <button type="button"
+        onClick={reviseOffer}
+        disabled={revising || cancelling || confirmingOfferId !== null || (amount === Number(request.passenger_offer) && Number(request.expected_loyalty_discount ?? 0) === expectedDiscount && request.expected_loyalty_discount != null)}
+        className="mt-5 flex w-full items-center justify-between gap-3 rounded-[18px] bg-gradient-to-br from-[#ff805d] to-[#e95432] px-4 py-3.5 text-left font-bold text-white shadow-[5px_6px_14px_rgba(216,75,43,0.27),-3px_-3px_10px_rgba(255,255,255,0.75),inset_2px_2px_4px_#ff9b80,inset_-3px_-3px_6px_#c9472b] transition active:scale-[0.98] disabled:opacity-40 dark:shadow-[5px_6px_14px_#121b2a]">
+        <span>
+          <span className="block text-[12px]">
+            {revising ? "Updating..." : amount === Number(request.passenger_offer) ? "Confirm updated price" : "Send revised fare"}
+          </span>
+          {expectedDiscount > 0 && (
+            <span className="mt-1 block text-[10px]">
+              R{expectedDiscount} loyalty available
+            </span>
+          )}
+        </span>
+        <span className="shrink-0 text-right">
+          <span className="block text-[9px]">You pay</span>
+          <span className="text-[20px]">R{amount - expectedDiscount}</span>
+        </span>
+      </button>
             <p className="mt-3 px-1 text-[10px] leading-relaxed text-[#657184] dark:text-white/60">Revising your fare replaces previous driver offers. Drivers can respond again. Your 15-minute timer does not restart.</p>
           </div>
           <div className="mt-5 rounded-[26px] bg-[#e9edf5] p-4 shadow-[8px_8px_18px_#c5cdda,-8px_-8px_18px_#ffffff] dark:bg-[#242e40] dark:shadow-[7px_7px_16px_#131b29,-7px_-7px_16px_#35445c]">
             <div className="mb-3 flex items-center justify-between"><p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#53637b] dark:text-white/70">Driver responses</p><span className="rounded-full bg-[#e1e6ef] px-2.5 py-1 text-[10px] font-bold text-[#e95432] shadow-[inset_2px_2px_5px_#c3cbd8,inset_-2px_-2px_5px_#ffffff] dark:bg-[#1e293a] dark:shadow-none">{request.offers?.filter(o => o.status === "active" && (o.response === "accept" || o.response === "counter")).length || 0}</span></div>
             {request.offers?.filter(o => o.status === "active" && (o.response === "accept" || o.response === "counter")).length ? request.offers.filter(o => o.status === "active" && (o.response === "accept" || o.response === "counter")).map(o => <div key={o.id} className="mb-3 rounded-[20px] bg-[#e3e8f1] p-3 shadow-[inset_4px_4px_9px_#c5cdd9,inset_-4px_-4px_9px_#ffffff] last:mb-0 dark:bg-[#1e293a] dark:shadow-[inset_4px_4px_9px_#131b29,inset_-4px_-4px_9px_#35445c]"><div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-[11px] font-semibold">Driver #{o.driver_id}</p><p className="mt-1 text-[10px] opacity-60">{o.response === "accept" ? "Accepted your fare" : "Counteroffer"}</p><p className="mt-2 text-[22px] font-extrabold tabular-nums text-[#263750] dark:text-white">R{Number(o.offered_fare).toFixed(2)}</p></div>
     <div className="flex flex-col gap-2">
-      <button type="button" disabled={confirmingOfferId !== null || cancelling} onClick={() => confirmOffer(o.id)} className="shrink-0 rounded-[15px] bg-[#f15a36] px-3 py-3.5 text-[11px] font-bold text-white shadow-[4px_5px_11px_rgba(216,75,43,0.25)] transition active:scale-95 disabled:opacity-50">{confirmingOfferId === o.id ? "Confirming..." : "Choose & confirm"}</button>
+      <button type="button"
+        disabled={confirmingOfferId !== null || cancelling || revising}
+        onClick={() => confirmOffer(o)}
+        className="flex min-w-[145px] flex-col items-start gap-1 rounded-[16px] border border-[#52647d]/40 bg-gradient-to-br from-[#354761] via-[#293a53] to-[#202e43] px-3 py-3 text-left text-white shadow-[5px_5px_10px_#aab5c6,-4px_-4px_9px_#ffffff,inset_2px_2px_4px_#53647d,inset_-3px_-3px_6px_#192538] transition active:scale-95 disabled:opacity-50 dark:shadow-[5px_5px_10px_#111722,-4px_-4px_9px_#354052]">
+        <span className="text-[11px] font-bold">
+          {confirmingOfferId === o.id ? "Confirming..." : "Accept offer"}
+        </span>
+        {Number(o.loyalty_discount || 0) > 0 && (
+          <span className="flex items-center gap-1 text-[9px] font-bold text-[#69e6a6]">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-3.5 w-3.5" aria-hidden="true">
+              <rect x="3" y="8" width="18" height="4" rx="1" />
+              <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
+            </svg>
+            R{Number(o.loyalty_discount)} loyalty applied
+          </span>
+        )}
+        <span className="flex w-full items-center justify-between gap-2">
+          <span>
+            <span className="block text-[9px] text-white/70">You pay</span>
+            <span className="text-[21px] font-bold">
+              R{Math.max(0, Number(o.offered_fare) - Number(o.loyalty_discount || 0))}
+            </span>
+          </span>
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#ff9878] to-[#e95432] shadow-[3px_3px_6px_#182438,inset_1px_1px_2px_#ffb39c]">
+            &#8594;
+          </span>
+        </span>
+      </button>
       {o.response === "counter" && (
         <button
           type="button"
@@ -244,7 +343,7 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
 
   if (!quoteToken || suggestedFare <= 0) return null;
 
-  return <section className="mt-5 rounded-[24px] bg-[#e9edf5] p-4 text-[#202c40] shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:bg-[#242b39] dark:text-white dark:shadow-[7px_7px_18px_rgba(0,0,0,0.07),-7px_-7px_18px_rgba(48,51,61,0.85)]">
+  return <section className="mt-0 rounded-[24px] bg-[#e9edf5] p-3 text-[#202c40] shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:bg-[#242b39] dark:text-white dark:shadow-[7px_7px_18px_rgba(0,0,0,0.07),-7px_-7px_18px_rgba(48,51,61,0.85)]">
     <h3 className="text-sm font-bold">Offer your fare</h3>
     <p className="mt-1 text-xs">RouteX suggested fare: <strong>R{suggestedFare.toFixed(2)}</strong></p>
     {confirmedBookingId !== null ? <div className="mt-3 rounded-xl bg-white/70 p-4 text-sm">
@@ -263,10 +362,34 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
               <p className="mt-1 text-base font-bold">R{Number(o.offered_fare).toFixed(2)}</p></div>
 
     <div className="flex flex-col gap-2">
-      <button type="button" disabled={confirmingOfferId !== null} onClick={() => confirmOffer(o.id)}
-              className="rounded-xl bg-[#ff6846] px-3 py-3 text-xs font-bold text-white disabled:opacity-50">
-              {confirmingOfferId === o.id ? "Confirming…" : "Choose driver & confirm"}
-            </button>
+      <button type="button"
+        disabled={confirmingOfferId !== null || cancelling || revising}
+        onClick={() => confirmOffer(o)}
+        className="flex min-w-[145px] flex-col items-start gap-1 rounded-[16px] border border-[#52647d]/40 bg-gradient-to-br from-[#354761] via-[#293a53] to-[#202e43] px-3 py-3 text-left text-white shadow-[5px_5px_10px_#aab5c6,-4px_-4px_9px_#ffffff,inset_2px_2px_4px_#53647d,inset_-3px_-3px_6px_#192538] transition active:scale-95 disabled:opacity-50 dark:shadow-[5px_5px_10px_#111722,-4px_-4px_9px_#354052]">
+        <span className="text-[11px] font-bold">
+          {confirmingOfferId === o.id ? "Confirming..." : "Accept offer"}
+        </span>
+        {Number(o.loyalty_discount || 0) > 0 && (
+          <span className="flex items-center gap-1 text-[9px] font-bold text-[#69e6a6]">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-3.5 w-3.5" aria-hidden="true">
+              <rect x="3" y="8" width="18" height="4" rx="1" />
+              <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
+            </svg>
+            R{Number(o.loyalty_discount)} loyalty applied
+          </span>
+        )}
+        <span className="flex w-full items-center justify-between gap-2">
+          <span>
+            <span className="block text-[9px] text-white/70">You pay</span>
+            <span className="text-[21px] font-bold">
+              R{Math.max(0, Number(o.offered_fare) - Number(o.loyalty_discount || 0))}
+            </span>
+          </span>
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#ff9878] to-[#e95432] shadow-[3px_3px_6px_#182438,inset_1px_1px_2px_#ffb39c]">
+            &#8594;
+          </span>
+        </span>
+      </button>
       {o.response === "counter" && (
         <button
           type="button"
@@ -289,7 +412,7 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
           aria-label="Decrease offer by R5"
           disabled={busy || amount <= MIN_OFFER}
           onClick={() => setAmount(v => Math.max(MIN_OFFER, v - OFFER_STEP))}
-          className="flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] text-[20px] font-bold text-[#202c40] shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] transition active:scale-95 disabled:opacity-40 dark:bg-[#242b39] dark:text-white dark:shadow-[4px_4px_10px_rgba(0,0,0,0.09),-4px_-4px_10px_rgba(48,51,61,0.85)]"
+          className="flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] text-[20px] font-bold text-[#202c40] shadow-[5px_5px_9px_#bcc5d3,-5px_-5px_9px_#ffffff] transition active:scale-95 active:shadow-[inset_3px_3px_6px_#bcc5d3,inset_-3px_-3px_6px_#ffffff] disabled:opacity-40 dark:bg-[#242b39] dark:text-white dark:shadow-[4px_4px_10px_rgba(0,0,0,0.09),-4px_-4px_10px_rgba(48,51,61,0.85)]"
         >−</button>
         <div aria-live="polite" aria-label={`Your offer R${amount.toFixed(2)}`} className="flex h-12 min-w-0 items-center justify-center rounded-[13px] bg-[#263750] px-3 text-[20px] font-semibold text-white tabular-nums">
           R{amount.toFixed(2)}
@@ -299,10 +422,35 @@ export function PassengerRegionalOffers({ suggestedFare, quoteToken, pickupAddre
           aria-label="Increase offer by R5"
           disabled={busy || amount >= MAX_OFFER}
           onClick={() => setAmount(v => Math.min(MAX_OFFER, v + OFFER_STEP))}
-          className="flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] text-[20px] font-bold text-[#202c40] shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] transition active:scale-95 disabled:opacity-40 dark:bg-[#242b39] dark:text-white dark:shadow-[4px_4px_10px_rgba(0,0,0,0.09),-4px_-4px_10px_rgba(48,51,61,0.85)]"
+          className="flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] text-[20px] font-bold text-[#202c40] shadow-[5px_5px_9px_#bcc5d3,-5px_-5px_9px_#ffffff] transition active:scale-95 active:shadow-[inset_3px_3px_6px_#bcc5d3,inset_-3px_-3px_6px_#ffffff] disabled:opacity-40 dark:bg-[#242b39] dark:text-white dark:shadow-[4px_4px_10px_rgba(0,0,0,0.09),-4px_-4px_10px_rgba(48,51,61,0.85)]"
         >+</button>
       </div>
-      <button type="button" disabled={busy || !quoteToken} onClick={submit} className="w-full rounded-xl bg-[#ff6846] px-4 py-3 text-sm font-bold text-white transition active:scale-[0.99] disabled:opacity-40">{busy ? "Sending…" : `Send offer · R${amount.toFixed(2)}`}</button>
+      <button type="button" disabled={busy || !quoteToken} onClick={submit}
+        className="flex w-full items-center gap-3 rounded-[17px] border border-[#ff9878]/50 bg-gradient-to-br from-[#ff805d] to-[#e95432] px-4 py-3.5 text-left text-white shadow-[5px_5px_11px_#c5b9b5,-4px_-4px_9px_#ffffff,inset_2px_2px_4px_#ff9b80,inset_-3px_-3px_6px_#c9472b] transition active:scale-[0.98] disabled:opacity-40 dark:shadow-[5px_5px_10px_#151b25]">
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13px] font-bold">
+            {busy ? "Sending..." : `Send offer R${amount}`}
+          </span>
+          {expectedDiscount > 0 && (
+            <span className="mt-1 flex items-center gap-1.5 text-[10px] font-bold text-white">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
+                <rect x="3" y="8" width="18" height="4" rx="1" />
+                <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
+              </svg>
+              R{expectedDiscount} loyalty available
+            </span>
+          )}
+        </span>
+        {expectedDiscount > 0 && (
+          <span className="shrink-0 text-right">
+            <span className="block text-[9px] font-medium">You pay</span>
+            <span className="text-[21px] font-bold">R{amount - expectedDiscount}</span>
+          </span>
+        )}
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ffffff]/20 text-lg shadow-[2px_2px_5px_#bd452d]">
+          &#8594;
+        </span>
+      </button>
     </div>}
     {error && <p role="alert" className="mt-2 text-xs text-red-700">{error}</p>}
   </section>;

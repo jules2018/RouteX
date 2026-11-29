@@ -71,7 +71,6 @@ export default function BookingTestPage() {
   const earliestSchedule = useMemo(() => getEarliestScheduledRide(), []);
 
   const [rideType, setRideType] = useState<RideType>("now");
-  const [fareMode, setFareMode] = useState<"suggested" | "offer">("offer");
 
   const [showPickupSearch, setShowPickupSearch] = useState(false);
 
@@ -1651,44 +1650,13 @@ if (rideType === "scheduled") {
 
             {/* FARE */}
 
-            <section className="mt-7 text-center">
-              <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-[#6c7280] dark:text-white/63">
+            <section className="mt-4 text-center">
+              <p className="mb-1 text-[9px] font-bold uppercase tracking-[0.15em] text-[#6c7280] dark:text-white/63">
                 Estimated fare
               </p>
-
-              <p className="mt-1 text-[34px] font-semibold tracking-[-0.05em]">
-                {calculatingFare ? "..." : fare ? `R${Math.max(0, Number(fare) - loyaltyDiscount)}` : "—"}
+              <p className="text-[34px] font-semibold tracking-[-0.05em]">
+                {calculatingFare ? "..." : fare ? `R${fare}` : "\u2014"}
               </p>
-
-              <p className="mt-1 text-[10px] font-medium text-[#6c7280] dark:text-white/63">
-                {calculatingFare
-                  ? "Calculating your route..."
-                  : fare && distanceKm !== null
-                    ? `${distanceKm.toFixed(1)} km road distance`
-                    : "Select your pickup and destination"}
-              </p>
-
-              {fare && (
-                <div className="mt-2 space-y-1 text-[10px] text-[#6c7280] dark:text-white/83">
-                  <p>
-                    Trip fare: R
-                    {Math.max(0, Number(fare) - pickupSurcharge - outOfTownFee)}
-                  </p>
-                  {rideType === "now" && (
-                    <p>
-                      Driver pickup (
-                      {pickupDistanceKm == null
-                        ? "distance unavailable"
-                        : `${pickupDistanceKm.toFixed(1)} km by road`}
-                      ): R{pickupSurcharge}
-                    </p>
-                  )}
-                  {outOfTownFee > 0 && <p>Out-of-town fee: R{outOfTownFee}</p>}
-                  <p className="font-bold text-[#202c40] dark:text-[#f5f6f8]">
-                    {loyaltyDiscount > 0 ? "Original fare: R" : "Total before promo code: R"}{fare}
-                  </p>
-                </div>
-              )}
 
               {fareError &&
                 !(rideType === "now" && availabilityStatus === "none") && (
@@ -1712,16 +1680,6 @@ if (rideType === "scheduled") {
                 )}
             </section>
 
-            {fare && !calculatingFare && loyaltyDiscount > 0 && (
-              <div className="mt-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-3 text-center">
-                <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                  Loyalty discount: -R{loyaltyDiscount}
-                </p>
-                <p className="mt-1 text-[12px] font-bold">
-                  Total payable: R{Math.max(0, Number(fare) - loyaltyDiscount)}
-                </p>
-              </div>
-            )}
 
             {/* PROMO */}
 
@@ -1793,10 +1751,11 @@ if (rideType === "scheduled") {
               )}
             </section>
 
-            {process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true" && (
-              <section className="mt-5 rounded-[22px] border border-white/80 bg-[#e9edf4] p-4 shadow-[6px_6px_15px_#c7cbd4,-6px_-6px_15px_#ffffff] dark:border-[#424b59] dark:bg-[#292e37] dark:shadow-none">
+            {process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true" && rideType === "now" && (
+              <section className="mt-3 rounded-[22px] border border-white/80 bg-[#e9edf4] p-2 shadow-[6px_6px_15px_#c7cbd4,-6px_-6px_15px_#ffffff] dark:border-[#424b59] dark:bg-[#292e37] dark:shadow-none">
                 <PassengerRegionalOffers
   suggestedFare={Number(fare) || 0}
+  loyaltyDiscount={loyaltyDiscount}
   quoteToken={fareQuoteToken}
   pickupAddress={selectedPickup?.address || ""}
   dropoffAddress={selectedDestination?.address || ""}
@@ -1808,7 +1767,7 @@ if (rideType === "scheduled") {
 
             {/* REQUEST / AVAILABILITY */}
 
-            {process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true" && rideType === "now" && fareMode === "offer" && fareQuoteToken ? null : rideType === "now" && availabilityStatus === "none" ? (
+            {rideType === "now" && availabilityStatus === "none" ? (
               <section
                 className="mt-6 w-full rounded-[18px] bg-black px-5 py-4 text-white shadow-[0_8px_20px_rgba(0,0,0,0.18)]"
                 role="status"
@@ -1867,7 +1826,7 @@ if (rideType === "scheduled") {
 
                 disabled={!canBook}
 
-                className="mt-6 flex w-full items-center justify-between rounded-[18px] bg-[#263750] px-5 py-4 text-white transition active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-35"
+                className="mt-4 flex w-full items-center justify-between rounded-[18px] border border-[#52647d]/40 bg-gradient-to-br from-[#354761] via-[#293a53] to-[#202e43] px-5 py-3.5 text-white shadow-[7px_7px_14px_#b4bdcb,-6px_-6px_14px_#ffffff,inset_2px_2px_4px_#53647d,inset_-3px_-3px_6px_#192538] dark:shadow-[6px_6px_12px_#111722,-5px_-5px_12px_#354052,inset_2px_2px_4px_#53647d] active:shadow-[inset_4px_4px_8px_#152135,inset_-3px_-3px_6px_#43546e] transition active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <div className="text-left">
                   <p className="text-[13px] font-semibold">
@@ -1880,7 +1839,7 @@ if (rideType === "scheduled") {
                         : "Request RouteX"}
                   </p>
 
-                <p className="mt-0.5 text-[10px] font-semibold text-[#6c7280] dark:text-white/65">
+                {(loyaltyDiscount === 0 || rideType === "scheduled" || calculatingFare) && (<p className="mt-0.5 text-[11px] font-semibold text-white/85">
                   {calculatingFare
                     ? "Calculating fare..."
                     : rideType === "scheduled"
@@ -1890,10 +1849,25 @@ if (rideType === "scheduled") {
                       : fare
                         ? `Estimated fare R${Math.max(0, Number(fare) - loyaltyDiscount)}`
                         : "Choose your route first"}
-                </p>
+                </p>)}
+                  {fare && !calculatingFare && loyaltyDiscount > 0 && (
+                    <span className="mt-1 flex items-center gap-1.5 text-[12px] font-bold text-[#69e6a6]">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
+                        <rect x="3" y="8" width="18" height="4" rx="1" />
+                        <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
+                      </svg>
+                      R{loyaltyDiscount} loyalty applied
+                    </span>
+                  )}
                 </div>
 
-                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#ed704d] text-xl">
+                {fare && !calculatingFare && loyaltyDiscount > 0 && (
+                  <span className="ml-auto mr-3 shrink-0 text-[23px] font-bold tracking-tight text-white">
+                    R{Math.max(0, Number(fare) - loyaltyDiscount)}
+                  </span>
+                )}
+
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ff9878] to-[#e95432] text-xl shadow-[3px_3px_6px_#182438,-2px_-2px_5px_#45566e,inset_1px_1px_2px_#ffb39c]">
                   →
                 </span>
               </button>

@@ -149,6 +149,7 @@ export default function PassengerPortalPage() {
     passenger_amount?: number | string | null;
     discount_amount?: number | string | null;
     promo_code?: string | null;
+    loyalty_applied?: boolean;
 
     scheduled_pickup_at: string;
     matching_opens_at?: string | null;
@@ -1267,14 +1268,14 @@ export default function PassengerPortalPage() {
                     : "Your driver is coming"}
                 </h3>
               </div>
-              <span className="rounded-full bg-[#17191f] px-3 py-1.5 text-[9px] font-semibold text-white dark:bg-[#292c35]">
+              <span className="rounded-full bg-[#d9ede1] px-3 py-2 text-[11px] font-bold text-[#237b50] dark:bg-[#294738] dark:text-[#8be2af]">
                 {activeTrip.trip_status}
               </span>
             </div>
 
-            <div className="mt-4 rounded-[23px] bg-[#e7e9ee] p-4 shadow-[6px_6px_14px_#c3c5ca,-6px_-6px_14px_#ffffff] dark:bg-[#17191e] dark:shadow-[6px_6px_14px_rgba(0,0,0,0.48),-5px_-5px_12px_rgba(255,255,255,0.035)]">
+            <div className="mt-4 rounded-[28px] border border-white/80 bg-gradient-to-br from-[#f0f3f8] to-[#e1e6ef] p-5 shadow-[9px_9px_20px_#c3ccd9,-7px_-7px_17px_#ffffff] dark:border-[#465268]/40 dark:from-[#29364b] dark:to-[#202a3a] dark:shadow-[8px_8px_18px_#111722,-6px_-6px_14px_#354052]">
               <div className="flex items-center gap-3">
-                <div className="relative flex h-[48px] w-[48px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e7e9ee] p-[4px] shadow-[inset_3px_3px_7px_#c3c5ca,inset_-3px_-3px_7px_#ffffff] dark:bg-[#17191e] dark:shadow-[inset_3px_3px_7px_rgba(0,0,0,0.52),inset_-3px_-3px_7px_rgba(255,255,255,0.035)]">
+                <div className="relative flex h-[64px] w-[64px] shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-[#e9edf5] p-[4px] shadow-[5px_5px_11px_#bac5d5,-4px_-4px_10px_#ffffff] dark:border-[#53647d] dark:bg-[#29364b] dark:shadow-[5px_5px_10px_#111722]">
                   <div className="absolute inset-[4px] flex items-center justify-center rounded-full bg-[#dfe1e6] dark:bg-[#292c35]">
                     <span className="text-[13px] font-semibold text-[#ff6846]">
                       {activeTrip.driver_name?.charAt(0)?.toUpperCase() || "D"}
@@ -1288,7 +1289,7 @@ export default function PassengerPortalPage() {
                           : `${API_URL}/uploads/${activeTrip.driver_profile_image}`
                       }
                       alt=""
-                      className="absolute inset-[4px] h-[40px] w-[40px] rounded-full object-cover"
+                      className="absolute inset-[4px] h-[52px] w-[52px] rounded-full object-cover"
                       onError={(e) => {
                         e.currentTarget.style.display = "none";
                       }}
@@ -1297,15 +1298,15 @@ export default function PassengerPortalPage() {
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  <p className="text-[14px] font-semibold">
+                  <p className="text-[18px] font-bold tracking-tight">
                     {activeTrip.driver_name || "Your driver"}
                   </p>
-                  <p className="mt-0.5 truncate text-[11px] font-semibold text-[#777a81] dark:text-[#aeb1bd]">
+                  <p className="mt-1 truncate text-[13px] font-medium text-[#777a81] dark:text-[#aeb1bd]">
                     {[activeTrip.vehicle_color, activeTrip.vehicle_type]
                       .filter(Boolean)
                       .join(" ") || "Vehicle assigned"}
                   </p>
-                  <p className="mt-0.5 text-[9px] font-bold text-[#a0a3a9] dark:text-[#aeb1bd]">
+                  <p className="mt-1 text-[12px] font-bold tracking-wide text-[#687589] dark:text-[#aeb1bd]">
                     {activeTrip.license_plate || ""}
                   </p>
                 </div>
@@ -1325,7 +1326,7 @@ export default function PassengerPortalPage() {
                 )}
               </div>
 
-              <div className="mt-4 rounded-[17px] bg-[#e7e9ee] px-4 py-3.5 shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:bg-[#17191e] dark:shadow-[inset_3px_3px_7px_rgba(0,0,0,0.52),inset_-3px_-3px_7px_rgba(255,255,255,0.035)]">
+              <div className="mt-5 border-y border-[#ccd5e2] px-2 py-4 dark:border-[#465268]">
                 <RoutePoint
                   type="pickup"
                   label="Pickup"
@@ -1338,36 +1339,63 @@ export default function PassengerPortalPage() {
                   value={activeTrip.dropoff_address || "Destination"}
                 />
               </div>
-              <div className="mt-4 flex items-end justify-between">
-                <div>
-                  <p className="text-[8px] font-semibold uppercase tracking-[0.12em] text-[#9a9da3] dark:text-[#aeb1bd]">
+              <div className="mt-4 flex items-center justify-between gap-3 rounded-[20px] border border-white/80 bg-[#edf1f7] p-3 shadow-[5px_5px_12px_#c5cedb,-4px_-4px_10px_#ffffff] dark:border-[#465268] dark:bg-[#29364b] dark:shadow-[5px_5px_12px_#151b25]">
+
+                <div className="min-w-0 flex-1">
+                  <p className="text-[9px] font-bold uppercase tracking-[0.12em] text-[#687589] dark:text-[#aeb1bd]">
                     Your fare
                   </p>
 
-                  <p className="mt-0.5 text-[18px] font-semibold">
-                    R
-                    {Number(
-                      activeTrip.passenger_amount ??
-                        activeTrip.fare_amount ??
-                        0,
-                    ).toFixed(0)}
+                  <p className="mt-1 text-[23px] font-bold tracking-tight tabular-nums">
+                    R{Number(activeTrip.passenger_amount ?? activeTrip.fare_amount ?? 0).toFixed(0)}
                   </p>
+
+                  {Number(activeTrip.discount_amount || 0) > 0 && (
+                    <p className="mt-1 text-[10px] font-medium text-[#687589] dark:text-[#aeb1bd]">
+                      Original fare{" "}
+                      <span className="line-through">
+                        R{Number(activeTrip.fare_amount || 0).toFixed(0)}
+                      </span>
+                    </p>
+                  )}
                 </div>
 
                 {Number(activeTrip.discount_amount || 0) > 0 && (
-                  <div className="text-right">
-                    <p className="text-[9px] font-bold text-[#ff6846]">
-                      {activeTrip.promo_code || "Promo"}: -R
-                      {Number(activeTrip.discount_amount).toFixed(0)}
-                    </p>
+                  activeTrip.loyalty_applied === true ? (
+                    <div className="shrink-0 text-center text-[#19834b] dark:text-[#69e6a6]">
+                      <div className="flex items-center justify-center gap-1.5">
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="h-[18px] w-[18px] shrink-0"
+                          aria-hidden="true"
+                        >
+                          <rect x="3" y="8" width="18" height="4" rx="1" />
+                          <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
+                        </svg>
+                        <span className="text-[17px] font-bold tracking-tight">
+                          -R{Number(activeTrip.discount_amount).toFixed(0)}
+                        </span>
+                      </div>
 
-                    <p className="mt-0.5 text-[8px] font-semibold text-[#9a9da3] dark:text-[#aeb1bd]">
-                      Original fare R
-                      {Number(activeTrip.fare_amount || 0).toFixed(0)}
-                    </p>
-                  </div>
+                      <p className="mt-1 text-[11px] font-semibold">
+                        Loyalty applied
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="text-right">
+                      <p className="text-[15px] font-bold text-[#ff6846]">
+                        {activeTrip.promo_code || "Discount"}: -R{Number(activeTrip.discount_amount).toFixed(0)}
+                      </p>
+                    </div>
+                  )
                 )}
               </div>
+
               <div
                 className={`mt-4 grid ${activeTrip.driver_phone ? "grid-cols-2" : "grid-cols-1"} gap-3`}
               >
@@ -1377,9 +1405,23 @@ export default function PassengerPortalPage() {
                       onClick={() =>
                         router.push(`/passenger?booking=${activeTrip.id}`)
                       }
-                      className="rounded-[14px] bg-[#17191f] py-3 text-[10px] font-semibold text-white transition active:scale-[0.98] dark:bg-[#292c35]"
+                      className="flex items-center gap-3 rounded-[18px] border border-[#52647d]/40 bg-gradient-to-br from-[#354761] via-[#293a53] to-[#202e43] px-4 py-3 text-left text-white shadow-[6px_6px_12px_#aeb9c9,-4px_-4px_10px_#ffffff,inset_2px_2px_4px_#53647d,inset_-3px_-3px_6px_#192538] transition active:scale-[0.98] dark:shadow-[5px_5px_12px_#111722]"
                     >
-                      Track Your Driver
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="currentColor"
+                        className="h-6 w-6 shrink-0 text-white"
+                        aria-hidden="true"
+                      >
+                        <path d="M21 3L15 21L10 14L3 9Z" />
+                      </svg>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[13px] font-bold">Track your driver</span>
+                        <span className="mt-1 block text-[10px] text-white/75">View live location</span>
+                      </span>
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ff9878] to-[#e95432] text-xl shadow-[3px_3px_6px_#182438,inset_1px_1px_2px_#ffb39c]">
+                        &#8594;
+                      </span>
                     </button>
                   )}
 
@@ -1392,7 +1434,7 @@ export default function PassengerPortalPage() {
                     )}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center justify-center rounded-[14px] bg-[#e7e9ee] py-3 text-[10px] font-semibold text-[#ff6846] shadow-[3px_3px_7px_#c4c6ca,-3px_-3px_7px_#ffffff] dark:bg-[#17191e] dark:shadow-[6px_6px_14px_rgba(0,0,0,0.48),-5px_-5px_12px_rgba(255,255,255,0.035)]"
+                    className="flex items-center justify-center rounded-[18px] border border-white/70 bg-[#edf1f7] px-3 py-3 text-[13px] font-bold text-[#e95432] shadow-[3px_3px_7px_#c4c6ca,-3px_-3px_7px_#ffffff] dark:bg-[#17191e] dark:shadow-[6px_6px_14px_rgba(0,0,0,0.48),-5px_-5px_12px_rgba(255,255,255,0.035)]"
                   >
                     Contact driver
                   </a>
@@ -1569,7 +1611,7 @@ export default function PassengerPortalPage() {
                       return (
                         <div
                           key={ride.id}
-                          className="rounded-[23px] bg-[#e7e9ee] p-4 shadow-[6px_6px_14px_#c3c5ca,-6px_-6px_14px_#ffffff] dark:bg-[#17191e] dark:shadow-[6px_6px_14px_rgba(0,0,0,0.48),-5px_-5px_12px_rgba(255,255,255,0.035)]"
+                          className="rounded-[24px] border border-white/80 bg-[#e9edf5] p-4 shadow-[7px_7px_16px_#c4cdda,-5px_-5px_12px_#ffffff] dark:border-[#465268] dark:bg-[#202b3d] dark:shadow-[6px_6px_14px_#111722]"
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div className="flex items-center gap-3">
@@ -1595,7 +1637,7 @@ export default function PassengerPortalPage() {
                             </span>
                           </div>
 
-                          <div className="mt-4 rounded-[17px] bg-[#e7e9ee] px-4 py-3.5 shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:bg-[#17191e] dark:shadow-[inset_3px_3px_7px_rgba(0,0,0,0.52),inset_-3px_-3px_7px_rgba(255,255,255,0.035)]">
+                          <div className="mt-4 border-y border-[#cbd4e1] px-2 py-4 dark:border-[#465268]">
                             <RoutePoint
                               type="pickup"
                               label="Pickup"
@@ -1609,35 +1651,64 @@ export default function PassengerPortalPage() {
                             />
                           </div>
 
-                          <div className="mt-4 flex items-center justify-between gap-3">
-                            <div>
-                              <p className="text-[8px] font-semibold uppercase tracking-[0.12em] text-[#9a9da3] dark:text-[#aeb1bd]">
-                                Fare
-                              </p>
-                              <p className="mt-0.5 text-[16px] font-semibold">
-                                R
-                                {Number(
-                                  ride.passenger_amount ??
-                                    ride.fare_amount ??
-                                    0,
-                                ).toFixed(0)}
-                              </p>
+                          <div className="mt-4 flex items-center justify-between gap-3 rounded-[20px] border border-white/80 bg-[#edf1f7] p-3 shadow-[5px_5px_12px_#c5cedb,-4px_-4px_10px_#ffffff] dark:border-[#465268] dark:bg-[#29364b] dark:shadow-[5px_5px_12px_#151b25]">
 
-                              {Number(ride.discount_amount || 0) > 0 && (
-                                <div className="mt-1">
-                                  <p className="text-[9px] font-bold text-[#ff6846]">
-                                    {ride.promo_code || "Promo"}: -R
-                                    {Number(ride.discount_amount).toFixed(0)}
-                                  </p>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[9px] font-bold uppercase tracking-[0.12em] text-[#687589] dark:text-[#aeb1bd]">
+                    Your fare
+                  </p>
 
-                                  <p className="text-[8px] font-semibold text-[#9a9da3] dark:text-[#aeb1bd]">
-                                    Original fare R
-                                    {Number(ride.fare_amount || 0).toFixed(0)}
-                                  </p>
-                                </div>
-                              )}
-                            </div>
+                  <p className="mt-1 text-[23px] font-bold tracking-tight tabular-nums">
+                    R{Number(ride.passenger_amount ?? ride.fare_amount ?? 0).toFixed(0)}
+                  </p>
 
+                  {Number(ride.discount_amount || 0) > 0 && (
+                    <p className="mt-1 text-[10px] font-medium text-[#687589] dark:text-[#aeb1bd]">
+                      Original fare{" "}
+                      <span className="line-through">
+                        R{Number(ride.fare_amount || 0).toFixed(0)}
+                      </span>
+                    </p>
+                  )}
+                </div>
+
+                {Number(ride.discount_amount || 0) > 0 && (
+                  ride.loyalty_applied === true ? (
+                    <div className="shrink-0 text-center text-[#19834b] dark:text-[#69e6a6]">
+                      <div className="flex items-center justify-center gap-1.5">
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="h-[18px] w-[18px] shrink-0"
+                          aria-hidden="true"
+                        >
+                          <rect x="3" y="8" width="18" height="4" rx="1" />
+                          <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
+                        </svg>
+                        <span className="text-[17px] font-bold tracking-tight">
+                          -R{Number(ride.discount_amount).toFixed(0)}
+                        </span>
+                      </div>
+
+                      <p className="mt-1 text-[11px] font-semibold">
+                        Loyalty applied
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="text-right">
+                      <p className="text-[15px] font-bold text-[#ff6846]">
+                        {ride.promo_code || "Discount"}: -R{Number(ride.discount_amount).toFixed(0)}
+                      </p>
+                    </div>
+                  )
+                )}
+              </div>
+
+                          <div className="mt-3 flex items-center justify-end gap-3">
                             {(isScheduled || isWaiting) && (
                               <div className="max-w-[190px] text-right">
                                 <p className="text-[9px] font-bold text-[#85888f] dark:text-[#aeb1bd]">

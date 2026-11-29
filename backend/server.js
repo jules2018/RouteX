@@ -2354,6 +2354,13 @@ app.get("/passenger-scheduled-bookings/:passengerId", authenticatePackagePasseng
       `
         SELECT
           tb.*,
+          EXISTS (
+            SELECT 1
+            FROM public.routex_loyalty_rewards lr
+            WHERE lr.booking_id = tb.id
+              AND lr.passenger_id = tb.passenger_id
+              AND lr.status IN ('reserved', 'redeemed')
+          ) AS loyalty_applied,
 
           d.full_name AS driver_name,
           d.phone AS driver_phone,
@@ -7539,10 +7546,38 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       if (existing.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'You already have an active fare offer.', request_id: existing.rows[0].id }); }
       const activeRide = await client.query(`SELECT id FROM trip_bookings WHERE passenger_id=$1 AND ride_type='now' AND trip_status IN ('Waiting','Accepted','In Progress') LIMIT 1`, [req.farePassengerId]);
       if (activeRide.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'You already have an active Ride Now booking.' }); }
+      let expectedLoyaltyDiscount = null;
+
+      if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+        const reward = await client.query(`
+          SELECT reward_amount
+          FROM public.routex_loyalty_rewards
+          WHERE passenger_id = $1
+            AND status = 'available'
+            AND reward_amount <= $2
+          ORDER BY milestone_rides ASC
+          LIMIT 1
+          FOR UPDATE
+        `, [req.farePassengerId, offer]);
+
+        expectedLoyaltyDiscount = Number(reward.rows[0]?.reward_amount || 0);
+
+        if (
+          typeof req.body.expected_loyalty_discount !== 'number' ||
+          req.body.expected_loyalty_discount !== expectedLoyaltyDiscount
+        ) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            code: 'fare_review_required',
+            error: 'Your loyalty discount has changed. Please review your offer.'
+          });
+        }
+      }
+
       const result = await client.query(`INSERT INTO routex_fare_requests
-        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes') RETURNING id,status,expires_at,suggested_fare,passenger_offer`,
-        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer]);
+        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10) RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount`,
+        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount]);
       await client.query('COMMIT'); return res.status(201).json(result.rows[0]);
     } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   } catch(e) { console.error('REGIONAL FARE CREATE',e); return res.status(500).json({error:'Unable to create fare request.'}); }
@@ -7553,7 +7588,37 @@ app.get('/regional-fare-requests/mine', fareOffersEnabled, authenticateFarePasse
     const data = await pool.query(`SELECT r.*, COALESCE(json_agg(json_build_object('id',o.id,'driver_id',o.driver_id,'offered_fare',o.offered_fare,'response',o.response,'status',o.status)) FILTER (WHERE o.id IS NOT NULL), '[]') AS offers
       FROM routex_fare_requests r LEFT JOIN routex_driver_offers o ON o.request_id=r.id
       WHERE r.passenger_id=$1 GROUP BY r.id ORDER BY r.created_at DESC LIMIT 15`,[req.farePassengerId]);
-    res.json(data.rows);
+    let loyaltyDiscount = 0;
+
+    if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+      const reward = await pool.query(`
+        SELECT reward_amount
+        FROM public.routex_loyalty_rewards
+        WHERE passenger_id = $1
+          AND status = 'available'
+        ORDER BY milestone_rides ASC
+        LIMIT 1
+      `, [req.farePassengerId]);
+
+      loyaltyDiscount = Number(reward.rows[0]?.reward_amount || 0);
+    }
+
+    res.json(data.rows.map(request => ({
+      ...request,
+      loyalty_discount: loyaltyDiscount,
+      offers: (request.offers || []).map(offer => {
+        const fare = Number(offer.offered_fare);
+        const discount = loyaltyDiscount > 0 && loyaltyDiscount <= fare
+          ? loyaltyDiscount
+          : 0;
+
+        return {
+          ...offer,
+          loyalty_discount: discount,
+          passenger_amount: fare - discount
+        };
+      })
+    })));
   } catch(e) { console.error(e); res.status(500).json({error:'Unable to load offers.'}); }
 });
 
@@ -7685,6 +7750,76 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
   }
 });
 
+async function applyNegotiatedRideLoyalty(client, booking) {
+  if (process.env.ROUTEX_LOYALTY_ENABLED !== "true") {
+    return booking;
+  }
+
+  const fare = Number(booking.fare_amount);
+
+  if (!Number.isFinite(fare) || fare <= 0) {
+    throw new Error("Invalid negotiated booking fare.");
+  }
+
+  if (Number(booking.discount_amount || 0) !== 0) {
+    return booking;
+  }
+
+  const result = await client.query(`
+    SELECT id, reward_amount
+    FROM public.routex_loyalty_rewards
+    WHERE passenger_id = $1
+      AND status = 'available'
+      AND reward_amount <= $2
+    ORDER BY milestone_rides ASC
+    LIMIT 1
+    FOR UPDATE
+  `, [booking.passenger_id, fare]);
+
+  if (!result.rowCount) {
+    return booking;
+  }
+
+  const reward = result.rows[0];
+  const discount = Number(reward.reward_amount);
+
+  if (!Number.isFinite(discount) || discount <= 0 || discount > fare) {
+    throw new Error("Invalid loyalty reward amount.");
+  }
+
+  const reserved = await client.query(`
+    UPDATE public.routex_loyalty_rewards
+    SET status = 'reserved',
+        booking_id = $1,
+        reserved_at = NOW()
+    WHERE id = $2
+      AND passenger_id = $3
+      AND status = 'available'
+    RETURNING id
+  `, [booking.id, reward.id, booking.passenger_id]);
+
+  if (reserved.rowCount !== 1) {
+    throw new Error("Unable to reserve loyalty reward.");
+  }
+
+  const updated = await client.query(`
+    UPDATE public.trip_bookings
+    SET discount_amount = $1,
+        passenger_amount = fare_amount - $1
+    WHERE id = $2
+      AND passenger_id = $3
+      AND trip_status = 'Accepted'
+      AND COALESCE(discount_amount, 0) = 0
+    RETURNING *
+  `, [discount, booking.id, booking.passenger_id]);
+
+  if (updated.rowCount !== 1) {
+    throw new Error("Unable to apply negotiated loyalty reward.");
+  }
+
+  return updated.rows[0];
+}
+
 app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authenticateDriver, async (req,res) => {
   const {response,offered_fare}=req.body;
   if (!['accept','counter','decline'].includes(response)) return res.status(400).json({error:'Invalid response.'});
@@ -7746,6 +7881,14 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         return res.status(403).json({ error: 'Pickup is outside your 30 km service radius.' });
       }
       const agreedFare = Number(request.passenger_offer);
+
+      if (!positiveFare(offered_fare) || Number(offered_fare) !== agreedFare) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          code: 'fare_review_required',
+          error: 'The passenger has revised their fare. Please review the updated offer.'
+        });
+      }
       if (!positiveFare(agreedFare)) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Passenger fare is invalid.' });
@@ -7789,7 +7932,28 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
       `, [passengerId, agreedFare, request.pickup_address, request.dropoff_address,
           d.id, request.pickup_lat, request.pickup_lng,
           request.dropoff_lat, request.dropoff_lng]);
-      const booking = bookingResult.rows[0];
+      const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
+
+      if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+        const expectedDiscount = request.expected_loyalty_discount === null
+          || request.expected_loyalty_discount === undefined
+          ? null
+          : Number(request.expected_loyalty_discount);
+
+        const actualDiscount = Number(booking.discount_amount || 0);
+
+        if (
+          expectedDiscount === null ||
+          !Number.isFinite(expectedDiscount) ||
+          actualDiscount < expectedDiscount
+        ) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            code: 'fare_review_required',
+            error: 'The passenger needs to review their fare before this booking can be confirmed.'
+          });
+        }
+      }
       // The unique (request_id, driver_id) offer row may be superseded
       // from a previous negotiation round.
       const offerResult = await client.query(`
@@ -7924,23 +8088,124 @@ app.post('/regional-fare-requests/:id/offers/:offerId/reject',
 // Passenger revises the price during the original 15-minute window.
 // Existing driver replies become superseded, requiring fresh responses.
 app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFarePassenger, async (req,res) => {
-  const id=Number(req.params.id), fare=positiveFare(req.body?.passenger_offer);
-  if (!Number.isSafeInteger(id) || id<=0 || fare===null || fare%5!==0)
-    return res.status(400).json({error:'Enter a fare between R20 and R10,000 in R5 steps.'});
-  const client=await pool.connect();
+  const id = Number(req.params.id);
+  const fare = positiveFare(req.body?.passenger_offer);
+
+  if (!Number.isSafeInteger(id) || id <= 0 || fare === null || fare % 5 !== 0) {
+    return res.status(400).json({
+      error: 'Enter a fare between R20 and R10,000 in R5 steps.'
+    });
+  }
+
+  const client = await pool.connect();
+
   try {
     await client.query('BEGIN');
-    const found=await client.query(`SELECT id,passenger_offer FROM routex_fare_requests
-      WHERE id=$1 AND passenger_id=$2 AND status='open' AND expires_at>NOW() FOR UPDATE`,[id,req.farePassengerId]);
-    if (!found.rowCount) { await client.query('ROLLBACK');return res.status(409).json({error:'Fare request is closed or expired.'}); }
-    if (Number(found.rows[0].passenger_offer)===fare) { await client.query('ROLLBACK');return res.status(400).json({error:'Choose a different fare.'}); }
-    await client.query(`UPDATE routex_driver_offers SET status='superseded',updated_at=NOW()
-      WHERE request_id=$1 AND status IN ('active','rejected','passenger_rejected')`,[id]);
-    const updated=await client.query(`UPDATE routex_fare_requests SET passenger_offer=$2,updated_at=NOW()
-      WHERE id=$1 RETURNING id,passenger_offer,expires_at,status`,[id,fare]);
-    await client.query('COMMIT');return res.json(updated.rows[0]);
-  } catch(e) { await client.query('ROLLBACK');console.error('REGIONAL FARE REVISE',e);return res.status(500).json({error:'Unable to revise fare.'}); }
-  finally {client.release();}
+
+    await client.query(
+      'SELECT pg_advisory_xact_lock($1)',
+      [Number(req.farePassengerId)]
+    );
+
+    const found = await client.query(`
+      SELECT id, passenger_offer, expected_loyalty_discount
+      FROM routex_fare_requests
+      WHERE id = $1
+        AND passenger_id = $2
+        AND status = 'open'
+        AND expires_at > NOW()
+      FOR UPDATE
+    `, [id, req.farePassengerId]);
+
+    if (!found.rowCount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'Fare request is closed or expired.'
+      });
+    }
+
+    const previous = found.rows[0];
+    let expectedDiscount = null;
+
+    if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+      const reward = await client.query(`
+        SELECT reward_amount
+        FROM public.routex_loyalty_rewards
+        WHERE passenger_id = $1
+          AND status = 'available'
+          AND reward_amount <= $2
+        ORDER BY milestone_rides ASC
+        LIMIT 1
+        FOR UPDATE
+      `, [req.farePassengerId, fare]);
+
+      expectedDiscount = Number(
+        reward.rows[0]?.reward_amount || 0
+      );
+
+      if (
+        typeof req.body.expected_loyalty_discount !== 'number' ||
+        req.body.expected_loyalty_discount !== expectedDiscount
+      ) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          code: 'fare_review_required',
+          error: 'Your loyalty discount has changed. Please review your updated fare.'
+        });
+      }
+    }
+
+    const fareChanged = Number(previous.passenger_offer) !== fare;
+
+    const previousDiscount =
+      previous.expected_loyalty_discount == null
+        ? null
+        : Number(previous.expected_loyalty_discount);
+
+    if (!fareChanged && previousDiscount === expectedDiscount) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: 'Choose a different fare.'
+      });
+    }
+
+    if (fareChanged) {
+      await client.query(`
+        UPDATE routex_driver_offers
+        SET status = 'superseded', updated_at = NOW()
+        WHERE request_id = $1
+          AND status IN ('active','rejected','passenger_rejected')
+      `, [id]);
+    }
+
+    const updated = await client.query(`
+      UPDATE routex_fare_requests
+      SET passenger_offer = $2,
+          expected_loyalty_discount = $3,
+          updated_at = NOW()
+      WHERE id = $1
+      RETURNING id, passenger_offer, expires_at,
+                status, expected_loyalty_discount
+    `, [id, fare, expectedDiscount]);
+
+    await client.query('COMMIT');
+
+    return res.json({
+      ...updated.rows[0],
+      fare_changed: fareChanged
+    });
+
+  } catch (e) {
+    await client.query('ROLLBACK');
+    console.error('REGIONAL FARE REVISE', e);
+
+    return res.status(500).json({
+      error: 'Unable to revise fare.'
+    });
+
+  } finally {
+    client.release();
+  }
 });
 
 // Cancel an unconfirmed fare negotiation. This does not cancel a trip booking.
@@ -7999,6 +8264,24 @@ app.post('/regional-fare-requests/:id/cancel', fareOffersEnabled, authenticateFa
 app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateFarePassenger, async (req, res) => {
   const requestId = Number(req.params.id);
   const offerId = Number(req.body?.offer_id);
+  const loyaltyEnabled = process.env.ROUTEX_LOYALTY_ENABLED === "true";
+  const expectedFare = req.body?.expected_fare;
+  const expectedDiscount = req.body?.expected_loyalty_discount;
+
+  if (loyaltyEnabled && (
+      typeof expectedFare !== 'number' ||
+      typeof expectedDiscount !== 'number' ||
+      !Number.isFinite(expectedFare) ||
+      !Number.isFinite(expectedDiscount) ||
+      expectedFare <= 0 ||
+      expectedDiscount < 0 ||
+      expectedDiscount > expectedFare
+  )) {
+    return res.status(409).json({
+      code: 'fare_review_required',
+      error: 'Please refresh and review your fare before accepting.'
+    });
+  }
   if (!Number.isSafeInteger(requestId) || requestId <= 0 ||
       !Number.isSafeInteger(offerId) || offerId <= 0) {
     return res.status(400).json({ error: 'Valid fare request and driver offer IDs are required.' });
@@ -8047,6 +8330,14 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This driver offer is no longer valid.' });
     }
+    if (loyaltyEnabled && expectedFare !== agreedFare) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        code: 'fare_review_required',
+        error: 'The driver fare has changed. Please review the updated offer.'
+      });
+    }
+
     const activeRide = await client.query(`
       SELECT id FROM trip_bookings WHERE passenger_id = $1
         AND COALESCE(ride_type,'now') = 'now'
@@ -8076,7 +8367,17 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       RETURNING *
     `, [req.farePassengerId, agreedFare, request.pickup_address, request.dropoff_address,
         driverId, request.pickup_lat, request.pickup_lng, request.dropoff_lat, request.dropoff_lng]);
-    const booking = bookingResult.rows[0];
+    const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
+
+    const actualDiscount = Number(booking.discount_amount || 0);
+
+    if (loyaltyEnabled && actualDiscount !== expectedDiscount) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        code: 'fare_review_required',
+        error: 'Your loyalty reward availability has changed. Please review the updated fare.'
+      });
+    }
     await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [driverId]);
     await client.query(`
       UPDATE routex_fare_requests
@@ -8390,6 +8691,13 @@ app.get("/passenger-bookings/:id", authenticatePackagePassenger, async (req, res
       `
        SELECT
   tb.*,
+  EXISTS (
+    SELECT 1
+    FROM public.routex_loyalty_rewards lr
+    WHERE lr.booking_id = tb.id
+      AND lr.passenger_id = tb.passenger_id
+      AND lr.status IN ('reserved', 'redeemed')
+  ) AS loyalty_applied,
   d.full_name AS driver_name,
   d.phone AS driver_phone,
   d.profile_image AS driver_profile_image,
