@@ -1383,8 +1383,29 @@ return applyLouisvaleMinimumFare({
  }, pickup_area, dropoff_area);
 }
 
-function authenticateLoyaltyBooking(req, res, next) {
+function isRouteXLoyaltyEnabledFor(passengerId) {
   if (process.env.ROUTEX_LOYALTY_ENABLED !== "true") {
+    return false;
+  }
+
+  const id = Number(passengerId);
+
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return false;
+  }
+
+  const allowlist = String(
+    process.env.ROUTEX_LOYALTY_PILOT_PASSENGER_IDS || ""
+  )
+    .split(",")
+    .map(value => value.trim())
+    .filter(value => /^[1-9]\d*$/.test(value));
+
+  return allowlist.includes(String(id));
+}
+
+function authenticateLoyaltyBooking(req, res, next) {
+  if (!isRouteXLoyaltyEnabledFor(req.body?.passenger_id)) {
     return next();
   }
 
@@ -1664,7 +1685,7 @@ app.post("/bookings", authenticateLoyaltyBooking, async (req, res) => {
       });
     }
 
-    if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+    if (isRouteXLoyaltyEnabledFor(passenger_id) || Number(quotePayload.loyalty?.discount || 0) > 0) {
       if (
         !quotePayload.loyalty ||
         Number(quotePayload.loyalty.passenger_id) !==
@@ -1878,7 +1899,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
       }
       // RouteX automatic loyalty discount
       if (
-        process.env.ROUTEX_LOYALTY_ENABLED === "true" &&
+        isRouteXLoyaltyEnabledFor(passenger_id) &&
         discountAmount === 0 &&
         Number(baseFare) >= 20
       ) {
@@ -1906,7 +1927,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
         }
       }
 
-      if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+      if (isRouteXLoyaltyEnabledFor(passenger_id) || Number(quotePayload.loyalty?.discount || 0) > 0) {
         const quotedRewardId =
           quotePayload.loyalty?.reward_id ?? null;
 
@@ -7850,7 +7871,7 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       if (activeRide.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'You already have an active Ride Now booking.' }); }
       let expectedLoyaltyDiscount = null;
 
-      if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+      if (isRouteXLoyaltyEnabledFor(req.farePassengerId)) {
         const reward = await client.query(`
           SELECT reward_amount
           FROM public.routex_loyalty_rewards
@@ -7892,7 +7913,7 @@ app.get('/regional-fare-requests/mine', fareOffersEnabled, authenticateFarePasse
       WHERE r.passenger_id=$1 GROUP BY r.id ORDER BY r.created_at DESC LIMIT 15`,[req.farePassengerId]);
     let loyaltyDiscount = 0;
 
-    if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+    if (isRouteXLoyaltyEnabledFor(req.farePassengerId)) {
       const reward = await pool.query(`
         SELECT reward_amount
         FROM public.routex_loyalty_rewards
@@ -8053,7 +8074,7 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
 });
 
 async function applyNegotiatedRideLoyalty(client, booking) {
-  if (process.env.ROUTEX_LOYALTY_ENABLED !== "true") {
+  if (!isRouteXLoyaltyEnabledFor(booking.passenger_id)) {
     return booking;
   }
 
@@ -8236,7 +8257,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
           request.dropoff_lat, request.dropoff_lng]);
       const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
 
-      if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+      if (isRouteXLoyaltyEnabledFor(passengerId) || Number(request.expected_loyalty_discount || 0) > 0) {
         const expectedDiscount = request.expected_loyalty_discount === null
           || request.expected_loyalty_discount === undefined
           ? null
@@ -8429,7 +8450,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
     const previous = found.rows[0];
     let expectedDiscount = null;
 
-    if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+    if (isRouteXLoyaltyEnabledFor(req.farePassengerId)) {
       const reward = await client.query(`
         SELECT reward_amount
         FROM public.routex_loyalty_rewards
@@ -8566,7 +8587,7 @@ app.post('/regional-fare-requests/:id/cancel', fareOffersEnabled, authenticateFa
 app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateFarePassenger, async (req, res) => {
   const requestId = Number(req.params.id);
   const offerId = Number(req.body?.offer_id);
-  const loyaltyEnabled = process.env.ROUTEX_LOYALTY_ENABLED === "true";
+  const loyaltyEnabled = isRouteXLoyaltyEnabledFor(req.farePassengerId);
   const expectedFare = req.body?.expected_fare;
   const expectedDiscount = req.body?.expected_loyalty_discount;
 
@@ -8632,7 +8653,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This driver offer is no longer valid.' });
     }
-    if (loyaltyEnabled && expectedFare !== agreedFare) {
+    if ((loyaltyEnabled || expectedFare !== undefined) && expectedFare !== agreedFare) {
       await client.query('ROLLBACK');
       return res.status(409).json({
         code: 'fare_review_required',
@@ -8673,7 +8694,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
 
     const actualDiscount = Number(booking.discount_amount || 0);
 
-    if (loyaltyEnabled && actualDiscount !== expectedDiscount) {
+    if ((loyaltyEnabled || expectedDiscount !== undefined) && actualDiscount !== expectedDiscount) {
       await client.query('ROLLBACK');
       return res.status(409).json({
         code: 'fare_review_required',
@@ -8748,6 +8769,10 @@ async function getRouteXLoyaltyPreview(req, baseFare) {
     !Number.isSafeInteger(passengerId) ||
     passengerId <= 0
   ) {
+    return preview;
+  }
+
+  if (!isRouteXLoyaltyEnabledFor(passengerId)) {
     return preview;
   }
 
