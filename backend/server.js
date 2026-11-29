@@ -2393,7 +2393,7 @@ app.get("/passenger-scheduled-bookings/:passengerId", authenticatePackagePasseng
 });
 // Driver preview of future scheduled rides.
 // Scheduled rows are visible before matching opens, but are not yet acceptable.
-app.get("/scheduled-rides", async (req, res) => {
+app.get("/scheduled-rides", authenticateDriver, async (req, res) => {
   try {
     await releaseScheduledBookings();
 
@@ -2408,6 +2408,7 @@ app.get("/scheduled-rides", async (req, res) => {
         LEFT JOIN passengers p
           ON p.id = tb.passenger_id
         WHERE tb.ride_type = 'scheduled'
+          AND tb.assigned_driver_id IS NULL
           AND tb.trip_status IN ('Scheduled', 'Waiting')
           AND tb.scheduled_pickup_at > NOW()
         ORDER BY tb.scheduled_pickup_at ASC
@@ -4797,7 +4798,7 @@ app.post("/passengers/:id/pay", async (req, res) => {
     });
   }
 });
-app.get("/trip-requests", async (req, res) => {
+app.get("/trip-requests", authenticateDriver, async (req, res) => {
   try {
     // Expire overdue waiting requests before drivers receive the queue.
     await pool.query(`
@@ -5275,7 +5276,7 @@ app.post(
   }
 );
 
-app.get("/accepted-trips", async (req, res) => {
+app.get("/accepted-trips", authenticateDriver, async (req, res) => {
   try {
     const result = await pool.query(`
  SELECT
@@ -5297,8 +5298,9 @@ d.license_plate
   LEFT JOIN drivers d
     ON tb.assigned_driver_id = d.id
   WHERE tb.trip_status = 'Accepted'
+  AND tb.assigned_driver_id = $1
   ORDER BY tb.id DESC
-`);
+`, [req.authenticatedDriverId]);
 
     res.json(result.rows);
   } catch (error) {
@@ -5307,7 +5309,7 @@ d.license_plate
   }
 });
 
-app.get("/in-progress-trips", async (req, res) => {
+app.get("/in-progress-trips", authenticateDriver, async (req, res) => {
   try {
     const result = await pool.query(`
   SELECT
@@ -5329,8 +5331,9 @@ d.license_plate
   LEFT JOIN drivers d
     ON tb.assigned_driver_id = d.id
   WHERE tb.trip_status = 'In Progress'
+  AND tb.assigned_driver_id = $1
   ORDER BY tb.id DESC
-`);
+`, [req.authenticatedDriverId]);
 
     res.json(result.rows);
   } catch (error) {
@@ -5364,7 +5367,7 @@ app.get("/drivers/me/earnings", authenticateDriver, async (req, res) => {
   }
 });
 
-app.get("/completed-trips", async (req, res) => {
+app.get("/completed-trips", authenticateDriver, async (req, res) => {
   try {
     const result = await pool.query(`
   SELECT
@@ -5386,8 +5389,9 @@ app.get("/completed-trips", async (req, res) => {
   LEFT JOIN drivers d
     ON tb.assigned_driver_id = d.id
   WHERE tb.trip_status = 'Completed'
+  AND tb.assigned_driver_id = $1
   ORDER BY tb.id DESC
-`);
+`, [req.authenticatedDriverId]);
 
     res.json(result.rows);
   } catch (error) {

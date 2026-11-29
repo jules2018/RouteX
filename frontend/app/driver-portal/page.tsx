@@ -306,12 +306,22 @@ const response = await fetch(`${API_URL}/driver/upload-photo`, {
         inProgressResponse,
         completedResponse,
       ] = await Promise.all([
-        fetch(`${API_URL}/scheduled-rides`, { cache: "no-store" }),
-        fetch(`${API_URL}/trip-requests`, { cache: "no-store" }),
-        fetch(`${API_URL}/accepted-trips`, { cache: "no-store" }),
-        fetch(`${API_URL}/in-progress-trips`, { cache: "no-store" }),
-        fetch(`${API_URL}/completed-trips`, { cache: "no-store" }),
+        fetch(`${API_URL}/scheduled-rides`, { cache: "no-store", headers: { Authorization: `Bearer ${localStorage.getItem("driverToken") || ""}` } }),
+        fetch(`${API_URL}/trip-requests`, { cache: "no-store", headers: { Authorization: `Bearer ${localStorage.getItem("driverToken") || ""}` } }),
+        fetch(`${API_URL}/accepted-trips`, { cache: "no-store", headers: { Authorization: `Bearer ${localStorage.getItem("driverToken") || ""}` } }),
+        fetch(`${API_URL}/in-progress-trips`, { cache: "no-store", headers: { Authorization: `Bearer ${localStorage.getItem("driverToken") || ""}` } }),
+        fetch(`${API_URL}/completed-trips`, { cache: "no-store", headers: { Authorization: `Bearer ${localStorage.getItem("driverToken") || ""}` } }),
       ]);
+
+      if ([
+        scheduledResponse,
+        requestsResponse,
+        acceptedResponse,
+        inProgressResponse,
+        completedResponse,
+      ].some((response) => !response.ok)) {
+        throw new Error("Unable to load rides. Please sign in again if your session has expired.");
+      }
 
       const [
         scheduledData,
