@@ -528,6 +528,64 @@ export default function PassengerPortalPage() {
     }
   };
 
+  const cancelAcceptedRide = async (bookingId: number) => {
+    if (cancellingRideId !== null || !passenger?.id) return;
+
+    const reason = window.prompt(
+      "Please enter your reason for cancelling this ride:"
+    )?.trim();
+
+    if (!reason) return;
+
+    if (reason.length > 500) {
+      showNotice("Please keep your reason under 500 characters.");
+      return;
+    }
+
+    if (!await showConfirm("Cancel this accepted RouteX ride?")) return;
+
+    try {
+      setCancellingRideId(bookingId);
+
+      const response = await fetch(
+        `${API_URL}/bookings/${bookingId}/cancel-accepted`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${passenger?.token || ""}`,
+          },
+          body: JSON.stringify({ reason }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data?.error || "Unable to cancel ride.");
+      }
+
+      setTrips(current => current.map(trip =>
+        trip.id === bookingId
+          ? { ...trip, booking_status: "Cancelled", trip_status: "Cancelled" }
+          : trip
+      ));
+
+      setDriverLocation(null);
+
+      await Promise.all([
+        loadTrips(Number(passenger.id)),
+        loadScheduledRides(Number(passenger.id)),
+      ]);
+
+      showNotice("Your ride has been cancelled.");
+    } catch (error: any) {
+      showNotice(error?.message || "Unable to cancel ride.");
+    } finally {
+      setCancellingRideId(null);
+    }
+  };
+
   const cancelBooking = async (bookingId: number) => {
     const confirmed = await showConfirm(
       "Are you sure you want to cancel this booking?",
@@ -1443,6 +1501,17 @@ export default function PassengerPortalPage() {
                   </a>
                 )}
               </div>
+
+                            {normalizedStatus(activeTrip) === "accepted" && (
+                <button
+                  type="button"
+                  disabled={cancellingRideId !== null}
+                  onClick={() => cancelAcceptedRide(activeTrip.id)}
+                  className="mt-3 w-full rounded-xl border border-red-200 py-2 text-[10px] font-semibold text-red-600 dark:border-red-900 dark:text-red-400 disabled:opacity-50"
+                >
+                  {cancellingRideId === activeTrip.id ? "Cancelling..." : "Cancel ride"}
+                </button>
+              )}
 
               {/* SCHEDULED RIDE PICKUP CONFIRMATION */}
               {activeScheduledRide &&

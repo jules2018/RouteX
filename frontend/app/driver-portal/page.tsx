@@ -295,7 +295,57 @@ const response = await fetch(`${API_URL}/driver/upload-photo`, {
     window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`, "_blank", "noopener,noreferrer");
   };
 
+  const cancellationNotificationBusy = useRef(false);
+
+  const loadCancellationNotifications = async () => {
+    if (cancellationNotificationBusy.current) return;
+
+    const token = localStorage.getItem("driverToken");
+    if (!token) return;
+
+    cancellationNotificationBusy.current = true;
+
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+
+      const response = await fetch(
+        `${API_URL}/driver/cancellation-notifications`,
+        { cache: "no-store", headers }
+      );
+
+      if (!response.ok) return;
+
+      const data = await response.json();
+      if (!Array.isArray(data) || !data.length) return;
+
+      showAppPopup(
+        "Ride cancelled",
+        data.map(item => item.message).join("\n"),
+        "info"
+      );
+
+      await Promise.all(
+        data.map(async item => {
+          const result = await fetch(
+            `${API_URL}/driver/cancellation-notifications/${item.id}/read`,
+            { method: "PATCH", headers }
+          );
+
+          if (!result.ok) {
+            throw new Error("Notification acknowledgement failed.");
+          }
+        })
+      );
+
+    } catch (error) {
+      console.error("CANCELLATION NOTIFICATION ERROR:", error);
+    } finally {
+      cancellationNotificationBusy.current = false;
+    }
+  };
+
   const loadDriverRides = async (driverId: number) => {
+    void loadCancellationNotifications();
     if (ridesRefreshInProgress.current) return;
     ridesRefreshInProgress.current = true;
     try {
@@ -709,6 +759,80 @@ const response = await fetch(
       );
     } finally {
       setArrivingId(null);
+    }
+  };
+
+  const [cancellingAcceptedId, setCancellingAcceptedId] =
+    useState<number | null>(null);
+
+  const cancelAcceptedRide = async (rideId: number) => {
+    if (!driver?.id || cancellingAcceptedId !== null) return;
+
+    const reason = window.prompt(
+      "Enter your cancellation reason:"
+    )?.trim();
+
+    if (!reason) return;
+
+    if (reason.length > 500) {
+      showAppPopup("RouteX", "Reason must be under 500 characters.", "error");
+      return;
+    }
+
+    const safetyConcern = window.confirm(
+      "Is this a safety-related cancellation?\n\n" +
+      "OK = Yes, stop this booking completely.\n" +
+      "Cancel = No, find a replacement driver."
+    );
+
+    if (!window.confirm(
+      safetyConcern
+        ? "Confirm safety cancellation? The booking will be stopped."
+        : "Confirm cancellation? RouteX will try to find another driver."
+    )) return;
+
+    try {
+      setCancellingAcceptedId(rideId);
+
+      const response = await fetch(
+        `${API_URL}/trip-requests/${rideId}/cancel`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${localStorage.getItem("driverToken") || ""}`,
+          },
+          body: JSON.stringify({ reason, safety_concern: safetyConcern }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data?.error || "Unable to cancel ride.");
+      }
+
+      setAcceptedTrips(current =>
+        current.filter(ride => ride.id !== rideId)
+      );
+
+      await loadDriverRides(Number(driver.id));
+
+      showAppPopup(
+        "Ride cancelled",
+        data.outcome === "requeued"
+          ? "RouteX will look for another driver."
+          : "The booking has been cancelled.",
+        "success"
+      );
+    } catch (error: any) {
+      showAppPopup(
+        "RouteX",
+        error?.message || "Unable to cancel ride.",
+        "error"
+      );
+    } finally {
+      setCancellingAcceptedId(null);
     }
   };
 
@@ -1293,6 +1417,14 @@ const response = await fetch(
                             : "Start ride"}
                         </button>
                       </div>
+<button
+  type="button"
+  disabled={cancellingAcceptedId !== null || startingId === ride.id}
+  onClick={() => cancelAcceptedRide(ride.id)}
+  className="mt-3 w-full rounded-xl border border-red-200 py-2 text-[10px] font-semibold text-red-600 dark:border-red-900 dark:text-red-400 disabled:opacity-50"
+>
+  {cancellingAcceptedId === ride.id ? "Cancelling..." : "Cancel ride"}
+</button>
                     </div>
                   ))}
               </div>
@@ -1532,6 +1664,14 @@ const response = await fetch(
                                 : `Start at ${formatRideTime(ride.scheduled_pickup_at)}`}
                           </button>
                         </div>
+<button
+  type="button"
+  disabled={cancellingAcceptedId !== null || startingId === ride.id}
+  onClick={() => cancelAcceptedRide(ride.id)}
+  className="mt-3 w-full rounded-xl border border-red-200 py-2 text-[10px] font-semibold text-red-600 dark:border-red-900 dark:text-red-400 disabled:opacity-50"
+>
+  {cancellingAcceptedId === ride.id ? "Cancelling..." : "Cancel ride"}
+</button>
 
                         <p className="mt-3 text-center text-[8px] font-semibold text-[#92959b] dark:text-[#a9acb6]">
                           {!canNavigate

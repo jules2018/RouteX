@@ -2416,11 +2416,17 @@ app.get("/scheduled-rides", authenticateDriver, async (req, res) => {
           ON p.id = tb.passenger_id
         WHERE tb.ride_type = 'scheduled'
           AND tb.assigned_driver_id IS NULL
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.routex_ride_cancellations rc
+              WHERE rc.booking_id = tb.id
+                AND rc.driver_id = $1
+                AND rc.cancelled_by = 'driver'
+          )
           AND tb.trip_status IN ('Scheduled', 'Waiting')
           AND tb.scheduled_pickup_at > NOW()
         ORDER BY tb.scheduled_pickup_at ASC
-      `,
-    );
+      `, [req.authenticatedDriverId]);
 
     res.json(result.rows);
   } catch (error) {
@@ -4845,6 +4851,12 @@ app.get("/trip-requests", authenticateDriver, async (req, res) => {
  WHERE tb.booking_status = 'Waiting'
 AND tb.assigned_driver_id IS NULL
 AND tb.ride_type = 'now'
+AND NOT EXISTS (
+    SELECT 1 FROM public.routex_ride_cancellations rc
+    WHERE rc.booking_id = tb.id
+      AND rc.driver_id = $1
+      AND rc.cancelled_by = 'driver'
+)
 AND EXISTS (
     SELECT 1
     FROM drivers eligible_driver
@@ -4945,6 +4957,12 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
       WHERE id = $1
         AND booking_status = 'Waiting'
         AND assigned_driver_id IS NULL
+        AND NOT EXISTS (
+            SELECT 1 FROM public.routex_ride_cancellations rc
+            WHERE rc.booking_id = trip_bookings.id
+              AND rc.driver_id = $2
+              AND rc.cancelled_by = 'driver'
+        )
         AND (expires_at IS NULL OR expires_at > NOW())
       RETURNING *
       `,
@@ -5032,6 +5050,290 @@ app.get("/notifications/:userId", authenticatePackagePassenger, async (req, res)
     });
   }
 });
+
+app.get("/driver/cancellation-notifications", authenticateDriver, async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT id, title, message, created_at
+      FROM public.notifications
+      WHERE recipient_type = 'driver'
+        AND recipient_id = $1
+        AND title = 'Ride Cancelled'
+        AND COALESCE(is_read, false) = false
+      ORDER BY id ASC
+      LIMIT 20
+    `, [req.authenticatedDriverId]);
+
+    return res.json(result.rows);
+  } catch (error) {
+    return res.status(500).json({
+      error: "Unable to load notifications."
+    });
+  }
+});
+
+app.patch("/driver/cancellation-notifications/:id/read", authenticateDriver, async (req, res) => {
+  const id = Number(req.params.id);
+
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return res.status(400).json({
+      error: "Invalid notification."
+    });
+  }
+
+  try {
+    const result = await pool.query(`
+      UPDATE public.notifications
+      SET is_read = true
+      WHERE id = $1
+        AND recipient_type = 'driver'
+        AND recipient_id = $2
+        AND title = 'Ride Cancelled'
+      RETURNING id
+    `, [id, req.authenticatedDriverId]);
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        error: "Notification not found."
+      });
+    }
+
+    return res.json({ success: true });
+  } catch (error) {
+    return res.status(500).json({
+      error: "Unable to update notification."
+    });
+  }
+});
+
+async function cancelAcceptedRouteXRide(req, res, actor) {
+  const bookingId = Number(req.params.id);
+  const actorId = Number(actor === "passenger"
+    ? req.authenticatedPassengerId
+    : req.authenticatedDriverId);
+
+  const reason = typeof req.body?.reason === "string"
+    ? req.body.reason.trim() : "";
+
+  if (!Number.isSafeInteger(bookingId) || bookingId <= 0 ||
+      !Number.isSafeInteger(actorId) || actorId <= 0 ||
+      !reason || reason.length > 500) {
+    return res.status(400).json({
+      error: "A valid booking and cancellation reason are required."
+    });
+  }
+
+  const ownerColumn = actor === "passenger"
+    ? "passenger_id" : "assigned_driver_id";
+
+  let client;
+
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+
+    const initial = await client.query(`
+      SELECT id, passenger_id, assigned_driver_id
+      FROM public.trip_bookings
+      WHERE id = $1 AND ${ownerColumn} = $2
+        AND trip_status = 'Accepted'
+        AND booking_status = 'Accepted'
+        AND assigned_driver_id IS NOT NULL
+    `, [bookingId, actorId]);
+
+    if (!initial.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: "This ride cannot be cancelled."
+      });
+    }
+
+    const first = initial.rows[0];
+
+    await client.query(
+      "SELECT pg_advisory_xact_lock($1)",
+      [first.passenger_id]
+    );
+
+    const driverLock = await client.query(`
+      SELECT id FROM public.drivers
+      WHERE id = $1 FOR UPDATE
+    `, [first.assigned_driver_id]);
+
+    if (!driverLock.rowCount) {
+      throw new Error("Assigned driver not found.");
+    }
+
+    const locked = await client.query(`
+      SELECT *,
+        (ride_type = 'now' OR
+         (ride_type = 'scheduled'
+          AND scheduled_pickup_at > NOW())) AS can_requeue,
+        (ride_type = 'scheduled'
+          AND matching_opens_at > NOW()) AS matching_not_open
+      FROM public.trip_bookings
+      WHERE id = $1 AND ${ownerColumn} = $2
+        AND assigned_driver_id = $3
+        AND trip_status = 'Accepted'
+        AND booking_status = 'Accepted'
+        AND started_at IS NULL
+        AND completed_at IS NULL
+      FOR UPDATE
+    `, [bookingId, actorId, first.assigned_driver_id]);
+
+    if (!locked.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: "The ride has already started or changed."
+      });
+    }
+
+    const ride = locked.rows[0];
+    const safetyConcern = actor === "driver" &&
+      req.body?.safety_concern === true;
+
+    const requeue = actor === "driver" &&
+      ride.can_requeue === true &&
+      !safetyConcern;
+
+    const replacementStatus =
+      ride.matching_not_open === true ? "Scheduled" : "Waiting";
+
+    await client.query(`
+      INSERT INTO public.routex_ride_cancellations
+        (booking_id, passenger_id, driver_id,
+         cancelled_by, reason, previous_status,
+         fare_amount, driver_arrived, outcome)
+      VALUES ($1,$2,$3,$4,$5,'Accepted',$6,$7,$8)
+    `, [
+      bookingId,
+      ride.passenger_id,
+      ride.assigned_driver_id,
+      actor,
+      safetyConcern ? ("[SAFETY] " + reason).slice(0, 500) : reason,
+      ride.fare_amount,
+      Boolean(ride.driver_arrived_at),
+      requeue ? "requeued" : "cancelled"
+    ]);
+
+    let result;
+
+    if (requeue) {
+      result = await client.query(`
+        UPDATE public.trip_bookings
+        SET booking_status = $2,
+            trip_status = $2,
+            assigned_driver_id = NULL,
+            accepted_at = NULL,
+            arrived_at = NULL,
+            driver_arrived_at = NULL,
+            passenger_coming_at = NULL,
+            expires_at = CASE
+              WHEN ride_type = 'scheduled'
+                THEN scheduled_pickup_at
+              ELSE NOW() + INTERVAL '10 minutes'
+            END
+        WHERE id = $1
+        RETURNING *
+      `, [bookingId, replacementStatus]);
+    } else {
+      result = await client.query(`
+        UPDATE public.trip_bookings
+        SET booking_status = 'Cancelled',
+            trip_status = 'Cancelled',
+            expires_at = NULL
+        WHERE id = $1
+        RETURNING *
+      `, [bookingId]);
+    }
+
+    if (!requeue) {
+      await client.query(`
+        UPDATE public.routex_fare_requests
+        SET status = 'cancelled',
+            updated_at = NOW()
+        WHERE booking_id = $1
+          AND status = 'confirmed'
+      `, [bookingId]);
+    }
+
+    await client.query(`
+      UPDATE public.drivers d
+      SET status = CASE
+        WHEN d.is_online = true THEN 'Available'
+        ELSE 'Offline'
+      END
+      WHERE d.id = $1
+        AND NOT EXISTS (
+          SELECT 1 FROM public.trip_bookings tb
+          WHERE tb.assigned_driver_id = d.id
+            AND tb.trip_status IN ('Accepted','In Progress')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.package_deliveries pd
+          WHERE pd.driver_id = d.id
+            AND pd.status IN ('accepted','collected','in_transit')
+        )
+    `, [ride.assigned_driver_id]);
+
+    const recipientType = actor === "passenger"
+      ? "driver" : "passenger";
+
+    const recipientId = actor === "passenger"
+      ? ride.assigned_driver_id : ride.passenger_id;
+
+    const message = actor === "passenger"
+      ? `Passenger cancelled booking BK-${bookingId}.`
+      : requeue
+        ? `Your driver cancelled booking BK-${bookingId}. RouteX is looking for another driver.`
+        : `Your driver cancelled booking BK-${bookingId}. Please contact RouteX if you need assistance.`;
+
+    await client.query(`
+      INSERT INTO public.notifications
+        (recipient_type, recipient_id, title, message)
+      VALUES ($1,$2,$3,$4)
+    `, [
+      recipientType,
+      recipientId,
+      "Ride Cancelled",
+      message
+    ]);
+
+    await client.query("COMMIT");
+
+    return res.json({
+      message: requeue
+        ? "Ride returned to matching."
+        : "Ride cancelled.",
+      outcome: requeue ? "requeued" : "cancelled",
+      booking: result.rows[0]
+    });
+
+  } catch (error) {
+    if (client) {
+      try { await client.query("ROLLBACK"); } catch (_) {}
+    }
+
+    console.error("ACCEPTED RIDE CANCELLATION ERROR:", error);
+    return res.status(500).json({
+      error: "Unable to cancel this ride."
+    });
+  } finally {
+    if (client) client.release();
+  }
+}
+
+app.patch(
+  "/bookings/:id/cancel-accepted",
+  authenticatePackagePassenger,
+  (req, res) => cancelAcceptedRouteXRide(req, res, "passenger")
+);
+
+app.patch(
+  "/trip-requests/:id/cancel",
+  authenticateDriver,
+  (req, res) => cancelAcceptedRouteXRide(req, res, "driver")
+);
 
 app.post("/trip-requests/:id/start", authenticateDriver, async (req, res) => {
   try {
