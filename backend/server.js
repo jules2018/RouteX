@@ -4883,7 +4883,7 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
       FROM drivers
       WHERE id = $1
         AND status = 'Available'
-        AND is_online = true
+        AND is_online = true AND last_online_at > NOW() - INTERVAL '30 minutes'
       FOR UPDATE
       `,
       [driverId],
@@ -4893,6 +4893,24 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({
         error: "You are not available to accept another ride.",
+      });
+    }
+
+    const activeAssignment = await client.query(`
+      SELECT 1 FROM public.trip_bookings
+      WHERE assigned_driver_id = $1
+        AND trip_status IN ('Accepted', 'In Progress')
+      UNION ALL
+      SELECT 1 FROM public.package_deliveries
+      WHERE driver_id = $1
+        AND status IN ('accepted', 'collected', 'in_transit')
+      LIMIT 1
+    `, [driverId]);
+
+    if (activeAssignment.rows.length > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: "Complete your active ride or delivery first.",
       });
     }
 
@@ -5141,8 +5159,7 @@ app.post("/trip-requests/:id/complete", authenticateDriver, async (req, res) => 
     await client.query(
       `
       UPDATE drivers
-      SET status = 'Available',
-          is_online = true
+      SET status = CASE WHEN is_online = true THEN 'Available' ELSE 'Offline' END
       WHERE id = $1
       `,
       [driverId],
@@ -6026,8 +6043,6 @@ app.post("/ambassador-login", async (req, res) => {
   try {
     const { phone, password } = req.body;
 
-    console.log("AMBASSADOR PHONE:", phone);
-    console.log("AMBASSADOR PASSWORD:", password);
 
     const result = await pool.query(
       `
@@ -7370,7 +7385,7 @@ app.post("/driver/package-deliveries/:id/accept", authenticateDriver, async (req
     await client.query("BEGIN");
     const driverResult = await client.query(`
       SELECT id FROM drivers WHERE id = $1 AND status = 'Available'
-        AND is_online = true FOR UPDATE
+        AND is_online = true AND last_online_at > NOW() - INTERVAL '30 minutes' FOR UPDATE
     `, [req.authenticatedDriverId]);
     if (!driverResult.rows.length) {
       await client.query("ROLLBACK");
