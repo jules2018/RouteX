@@ -140,6 +140,7 @@ export default function BookingTestPage() {
   const [pickupTime, setPickupTime] = useState(earliestSchedule.time);
 
   const [promoCode, setPromoCode] = useState("");
+  const [loyaltyDiscount, setLoyaltyDiscount] = useState(0);
 
   const [passenger, setPassenger] = useState<any>(null);
 
@@ -186,6 +187,7 @@ export default function BookingTestPage() {
       setFareError("");
 
       setFare("");
+        setLoyaltyDiscount(0);
 
       setDistanceKm(null);
 
@@ -208,11 +210,13 @@ export default function BookingTestPage() {
       try {
         setCalculatingFare(true);
         setFare("");
+        setLoyaltyDiscount(0);
         setFareQuoteToken("");
 
         setFareError("");
 
         const params = new URLSearchParams({
+          promo_code: promoCode.trim(),
           ride_type: rideType,
 
           pickup_area: selectedPickup.area_name || "GPS Pickup",
@@ -234,6 +238,11 @@ if (rideType === "scheduled") {
 }
         const response = await fetch(
           `${API_URL}/calculate-fare?${params.toString()}`,
+          {
+            headers: passenger?.token
+              ? { Authorization: `Bearer ${passenger.token}` }
+              : {},
+          },
         );
 
         const data = await response.json();
@@ -242,6 +251,9 @@ if (rideType === "scheduled") {
           throw new Error(data?.error || "Fare calculation failed");
         }
         const numericFare = Number(data.fare);
+        const numericLoyaltyDiscount = Number(
+          data.loyalty_discount || 0
+        );
         const numericDistance = Number(data.distance_km);
         const quoteToken = String(data.fare_quote_token || "");
 
@@ -265,6 +277,11 @@ if (rideType === "scheduled") {
 
         // Only display a fare after validation succeeds.
         setFare(String(numericFare));
+        setLoyaltyDiscount(
+          Number.isFinite(numericLoyaltyDiscount)
+            ? Math.max(0, Math.min(numericFare, numericLoyaltyDiscount))
+            : 0
+        );
         setFareError("");
         setDistanceKm(numericDistance);
         setOutOfTownFee(Number(data.out_of_town_fee || 0));
@@ -297,6 +314,7 @@ if (rideType === "scheduled") {
           );
 
           setFare("");
+        setLoyaltyDiscount(0);
 
           setDistanceKm(null);
 
@@ -325,6 +343,8 @@ if (rideType === "scheduled") {
     travelDate,
     pickupTime,
     availabilityStatus,
+    passenger?.token,
+    promoCode,
     fareRetryKey,
   ]);
 
@@ -811,6 +831,7 @@ if (rideType === "scheduled") {
 
         {
           method: "PATCH",
+          headers: { Authorization: `Bearer ${passenger?.token || ""}` },
         },
       );
 
@@ -1017,6 +1038,7 @@ if (rideType === "scheduled") {
 
         headers: {
           "Content-Type": "application/json",
+          ...(passenger?.token ? { Authorization: `Bearer ${passenger.token}` } : {}),
         },
 
         body: JSON.stringify({
@@ -1056,6 +1078,7 @@ if (rideType === "scheduled") {
 
       if (response.status === 409 && data?.quote_expired === true) {
         setFare("");
+        setLoyaltyDiscount(0);
         setFareQuoteToken("");
         setFareRetryKey((value) => value + 1);
         showAppPopup(
@@ -1067,18 +1090,11 @@ if (rideType === "scheduled") {
       }
 
       if (response.status === 409 && data?.fare_changed === true) {
-        setFare(String(Number(data.fare)));
-        setDistanceKm(
-          data.distance_km == null ? null : Number(data.distance_km),
-        );
-        setOutOfTownFee(Number(data.out_of_town_fee || 0));
-        setPickupSurcharge(Number(data.pickup_surcharge || 0));
-        setPickupDistanceKm(
-          data.pickup_distance_km == null
-            ? null
-            : Number(data.pickup_distance_km),
-        );
-        setFareQuoteToken(String(data.fare_quote_token || ""));
+        setFare("");
+        setLoyaltyDiscount(0);
+        setFareQuoteToken("");
+        setFareRetryKey((value) => value + 1);
+
         showAppPopup(
           "Fare updated",
           "The fare was refreshed using the latest route calculation. Please review the new fare and tap Request RouteX again.",
@@ -1641,7 +1657,7 @@ if (rideType === "scheduled") {
               </p>
 
               <p className="mt-1 text-[34px] font-semibold tracking-[-0.05em]">
-                {calculatingFare ? "..." : fare ? `R${fare}` : "—"}
+                {calculatingFare ? "..." : fare ? `R${Math.max(0, Number(fare) - loyaltyDiscount)}` : "—"}
               </p>
 
               <p className="mt-1 text-[10px] font-medium text-[#6c7280] dark:text-white/63">
@@ -1669,7 +1685,7 @@ if (rideType === "scheduled") {
                   )}
                   {outOfTownFee > 0 && <p>Out-of-town fee: R{outOfTownFee}</p>}
                   <p className="font-bold text-[#202c40] dark:text-[#f5f6f8]">
-                    Total before promo code: R{fare}
+                    {loyaltyDiscount > 0 ? "Original fare: R" : "Total before promo code: R"}{fare}
                   </p>
                 </div>
               )}
@@ -1695,6 +1711,17 @@ if (rideType === "scheduled") {
                   </div>
                 )}
             </section>
+
+            {fare && !calculatingFare && loyaltyDiscount > 0 && (
+              <div className="mt-3 rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-3 py-3 text-center">
+                <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  Loyalty discount: -R{loyaltyDiscount}
+                </p>
+                <p className="mt-1 text-[12px] font-bold">
+                  Total payable: R{Math.max(0, Number(fare) - loyaltyDiscount)}
+                </p>
+              </div>
+            )}
 
             {/* PROMO */}
 
@@ -1858,10 +1885,10 @@ if (rideType === "scheduled") {
                     ? "Calculating fare..."
                     : rideType === "scheduled"
                       ? fare
-                        ? `${formattedTravelDate} at ${pickupTime} · Total R${fare}`
+                        ? `${formattedTravelDate} at ${pickupTime} · Total R${Math.max(0, Number(fare) - loyaltyDiscount)}`
                         : `${formattedTravelDate} at ${pickupTime} · Fare unavailable`
                       : fare
-                        ? `Estimated fare R${fare}`
+                        ? `Estimated fare R${Math.max(0, Number(fare) - loyaltyDiscount)}`
                         : "Choose your route first"}
                 </p>
                 </div>
@@ -1970,7 +1997,7 @@ if (rideType === "scheduled") {
                       </p>
 
                       <p className="mt-1 text-[27px] font-bold tracking-[-0.05em] text-[#e95432]">
-                        R{fare}
+                        R{Math.max(0, Number(fare) - loyaltyDiscount)}
                       </p>
                     </div>
 

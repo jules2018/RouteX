@@ -37,7 +37,23 @@ type Section =
   | "drivers"
   | "passengers"
   | "analytics"
-  | "monthly";
+  | "monthly"
+  | "reimbursements";
+
+type DriverReimbursement = {
+  id: string;
+  booking_id: string;
+  driver_id: string;
+  driver_name: string;
+  reimbursement_type: "loyalty" | "promo";
+  amount: number | string;
+  status: "pending" | "paid";
+  created_at: string;
+  paid_at: string | null;
+  payment_reference: string | null;
+  fare_amount: number | string;
+  passenger_amount: number | string;
+};
 
 type PackageDelivery = {
   id: number;
@@ -197,6 +213,7 @@ const NAV = [
 
   { id: "analytics", label: "Analytics", icon: ChartNoAxesCombined },
   { id: "monthly", label: "Monthly Transport", icon: ClipboardList },
+  { id: "reimbursements", label: "Driver Reimbursements", icon: Wallet },
 ] as const;
 
 const EMPTY_STATS: Stats = {
@@ -363,6 +380,13 @@ export default function AdminDashboardPage() {
   const [monthlyInterests, setMonthlyInterests] = useState<MonthlyInterest[]>([]);
   const [monthlyLoading, setMonthlyLoading] = useState(false);
   const [monthlyError, setMonthlyError] = useState("");
+
+  const [reimbursements, setReimbursements] = useState<DriverReimbursement[]>([]);
+  const [reimbursementLoading, setReimbursementLoading] = useState(false);
+  const [reimbursementError, setReimbursementError] = useState("");
+  const [paymentError, setPaymentError] = useState("");
+  const [payingId, setPayingId] = useState<string | null>(null);
+  const [reimbursementFilter, setReimbursementFilter] = useState("all");
 
   const [adminKey, setAdminKey] = useState("");
 
@@ -554,6 +578,124 @@ export default function AdminDashboardPage() {
     const timer = window.setInterval(() => void loadPackageDeliveries(), 15000);
     return () => window.clearInterval(timer);
   }, [loadPackageDeliveries, section]);
+  const loadReimbursements = useCallback(async () => {
+    if (!adminKey) {
+      setReimbursements([]);
+      setReimbursementError("");
+      return;
+    }
+
+    setReimbursementLoading(true);
+
+    try {
+      const response = await fetch(
+        `${API_URL}/admin/driver-reimbursements`,
+        {
+          cache: "no-store",
+          headers: { "X-RouteX-Admin-Key": adminKey },
+        }
+      );
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(data.error || "Unable to load reimbursements");
+      }
+
+      if (!Array.isArray(data)) {
+        throw new Error("Unexpected reimbursement response");
+      }
+
+      setReimbursements(data);
+      setReimbursementError("");
+    } catch (error) {
+      setReimbursements([]);
+      setReimbursementError(
+        error instanceof Error ? error.message : "Unable to load reimbursements"
+      );
+    } finally {
+      setReimbursementLoading(false);
+    }
+  }, [adminKey]);
+
+  useEffect(() => {
+    if (section === "reimbursements") {
+      void loadReimbursements();
+    }
+  }, [section, loadReimbursements]);
+
+  const markReimbursementPaid = async (item: DriverReimbursement) => {
+    if (!adminKey || payingId || item.status !== "pending") return;
+
+    const confirmed = window.confirm(
+      `Confirm that you have already paid R${Number(item.amount).toFixed(2)} to ${item.driver_name}?`
+    );
+
+    if (!confirmed) return;
+
+    const reference = window.prompt("EFT payment reference (optional):", "");
+
+    if (reference === null) return;
+
+    setPayingId(item.id);
+    setPaymentError("");
+
+    try {
+      const response = await fetch(
+        `${API_URL}/admin/driver-reimbursements/${item.id}/paid`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-RouteX-Admin-Key": adminKey,
+          },
+          body: JSON.stringify({
+            payment_reference: reference.trim(),
+          }),
+        }
+      );
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        if (response.status === 409) {
+          await loadReimbursements();
+        }
+
+        throw new Error(data.error || "Unable to record payment");
+      }
+
+      await loadReimbursements();
+    } catch (error) {
+      setPaymentError(
+        error instanceof Error ? error.message : "Unable to record payment"
+      );
+    } finally {
+      setPayingId(null);
+    }
+  };
+
+  const pendingReimbursements = reimbursements.filter(
+    (item) => item.status === "pending"
+  );
+
+  const paidReimbursements = reimbursements.filter(
+    (item) => item.status === "paid"
+  );
+
+  const outstandingTotal = pendingReimbursements.reduce(
+    (total, item) => total + Number(item.amount), 0
+  );
+
+  const paidTotal = paidReimbursements.reduce(
+    (total, item) => total + Number(item.amount), 0
+  );
+
+  const visibleReimbursements = reimbursements.filter(
+    (item) => reimbursementFilter === "all" ||
+      item.status === reimbursementFilter
+  );
+
   const loadMonthlyInterests = useCallback(async () => {
     if (!adminKey) {
       setMonthlyInterests([]);
@@ -1543,6 +1685,172 @@ export default function AdminDashboardPage() {
               )}
             </section>
           )}
+          {section === "reimbursements" && (
+            <section>
+              <SectionHeading
+                eyebrow="Financial management"
+                title="Driver Reimbursements"
+                description="Manage outstanding loyalty and promotional discount payments to drivers."
+              />
+
+              <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-3">
+                <Metric
+                  label="Outstanding"
+                  value={`R${outstandingTotal.toFixed(2)}`}
+                  icon={Wallet}
+                />
+                <Metric
+                  label="Total paid"
+                  value={`R${paidTotal.toFixed(2)}`}
+                  icon={CheckCircle2}
+                />
+                <Metric
+                  label="Pending payments"
+                  value={pendingReimbursements.length}
+                  icon={Clock3}
+                />
+              </div>
+
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-2">
+                  {["all", "pending", "paid"].map((filter) => (
+                    <button
+                      key={filter}
+                      type="button"
+                      onClick={() => setReimbursementFilter(filter)}
+                      className={`rounded-xl px-4 py-2 text-xs font-bold capitalize ${
+                        reimbursementFilter === filter
+                          ? "bg-[#ff754d] text-black"
+                          : "border border-slate-200 text-slate-600"
+                      }`}
+                    >
+                      {filter === "all" ? "All payments" : filter}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void loadReimbursements()}
+                  disabled={!adminKey || reimbursementLoading || payingId !== null}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold disabled:opacity-50"
+                >
+                  <RefreshCw size={14} />
+                  Refresh
+                </button>
+              </div>
+
+              {paymentError && (
+                <p role="alert" className="mb-4 rounded-xl bg-red-500/10 p-4 text-sm text-red-700">
+                  {paymentError}
+                </p>
+              )}
+
+              {!adminKey ? (
+                <p className="rounded-2xl bg-white p-5 text-sm">
+                  Enter your admin access key to view reimbursements.
+                </p>
+              ) : reimbursementError ? (
+                <p role="alert" className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-red-700">
+                  {reimbursementError}
+                </p>
+              ) : reimbursementLoading ? (
+                <p className="py-8 text-sm text-slate-500">
+                  Loading reimbursements...
+                </p>
+              ) : visibleReimbursements.length === 0 ? (
+                <EmptyPanel
+                  icon={Wallet}
+                  title="No reimbursements"
+                  description="Completed discounted rides will appear here automatically."
+                />
+              ) : (
+                <div className="grid gap-4 xl:grid-cols-2">
+                  {visibleReimbursements.map((item) => (
+                    <article
+                      key={item.id}
+                      className="rounded-[22px] border border-[#dbe6f2] bg-white p-5"
+                    >
+                      <div className="mb-5 flex items-start justify-between gap-3">
+                        <div>
+                          <h3 className="font-black text-slate-800">
+                            {item.driver_name}
+                          </h3>
+                          <p className="mt-1 text-xs text-slate-500">
+                            Booking #{item.booking_id}
+                          </p>
+                        </div>
+
+                        <span className={`rounded-full px-3 py-1 text-xs font-bold capitalize ${
+                          item.status === "paid"
+                            ? "bg-green-500/10 text-green-700"
+                            : "bg-orange-500/10 text-orange-700"
+                        }`}>
+                          {item.status}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-4">
+                        <Detail
+                          label="Discount type"
+                          value={item.reimbursement_type === "loyalty" ? "Loyalty reward" : "Promotion"}
+                        />
+                        <Detail
+                          label="Original fare"
+                          value={`R${Number(item.fare_amount).toFixed(2)}`}
+                        />
+                        <Detail
+                          label="Passenger amount"
+                          value={`R${Number(item.passenger_amount).toFixed(2)}`}
+                        />
+                        <Detail
+                          label="Date recorded"
+                          value={new Date(item.created_at).toLocaleString("en-ZA", {
+                            timeZone: "Africa/Johannesburg",
+                          })}
+                        />
+                      </div>
+
+                      <div className="my-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                        <p className="text-xs text-slate-500">
+                          {item.status === "paid" ? "Amount reimbursed" : "Amount owed to driver"}
+                        </p>
+                        <p className="mt-1 text-2xl font-black text-slate-800">
+                          R{Number(item.amount).toFixed(2)}
+                        </p>
+                      </div>
+
+                      {item.status === "pending" ? (
+                        <button
+                          type="button"
+                          disabled={payingId !== null || reimbursementLoading}
+                          onClick={() => void markReimbursementPaid(item)}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-green-600 px-4 py-3 text-sm font-black text-white hover:bg-green-500 disabled:opacity-50"
+                        >
+                          <CheckCircle2 size={17} />
+                          {payingId === item.id ? "Recording payment..." : "Mark as Paid"}
+                        </button>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-4">
+                          <Detail
+                            label="Paid date"
+                            value={item.paid_at ? new Date(item.paid_at).toLocaleString("en-ZA", {
+                              timeZone: "Africa/Johannesburg",
+                            }) : "Not recorded"}
+                          />
+                          <Detail
+                            label="Payment reference"
+                            value={item.payment_reference || "Not provided"}
+                          />
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           {section === "monthly" && (
             <section>
               <SectionHeading

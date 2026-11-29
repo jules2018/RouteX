@@ -194,7 +194,7 @@ export default function PassengerPortalPage() {
       setCancellingRideId(rideId);
       const response = await fetch(
         `${API_URL}/scheduled-bookings/${rideId}/cancel`,
-        { method: "PATCH" },
+        { method: "PATCH", headers: { Authorization: `Bearer ${passenger?.token || ""}` }, },
       );
       const data = await response.json();
       if (!response.ok) {
@@ -534,6 +534,7 @@ export default function PassengerPortalPage() {
     try {
       const response = await fetch(`${API_URL}/bookings/${bookingId}/cancel`, {
         method: "PATCH",
+         headers: { Authorization: `Bearer ${passenger?.token || ""}` },
       });
 
       const data = await response.json();

@@ -1383,7 +1383,58 @@ return applyLouisvaleMinimumFare({
  }, pickup_area, dropoff_area);
 }
 
-app.post("/bookings", async (req, res) => {
+function authenticateLoyaltyBooking(req, res, next) {
+  if (process.env.ROUTEX_LOYALTY_ENABLED !== "true") {
+    return next();
+  }
+
+  const secret = process.env.PASSENGER_JWT_SECRET;
+
+  if (!secret) {
+    return res.status(503).json({
+      error: "Passenger authentication is temporarily unavailable."
+    });
+  }
+
+  const match = /^Bearer (.+)$/i.exec(
+    String(req.headers.authorization || "")
+  );
+
+  if (!match) {
+    return res.status(401).json({
+      error: "Please sign in again before booking."
+    });
+  }
+
+  try {
+    const identity = jwt.verify(match[1], secret, {
+      algorithms: ["HS256"]
+    });
+
+    const passengerId = Number(identity.passengerId);
+
+    if (
+      identity.role !== "passenger" ||
+      !Number.isSafeInteger(passengerId) ||
+      passengerId <= 0 ||
+      passengerId !== Number(req.body?.passenger_id)
+    ) {
+      return res.status(403).json({
+        error: "Passenger access denied."
+      });
+    }
+
+    req.authenticatedPassengerId = passengerId;
+    return next();
+
+  } catch {
+    return res.status(401).json({
+      error: "Passenger session expired. Please sign in again."
+    });
+  }
+}
+
+app.post("/bookings", authenticateLoyaltyBooking, async (req, res) => {
   try {
     console.log("BOOKINGS ROUTE HIT");
 
@@ -1613,6 +1664,19 @@ app.post("/bookings", async (req, res) => {
       });
     }
 
+    if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+      if (
+        !quotePayload.loyalty ||
+        Number(quotePayload.loyalty.passenger_id) !==
+          req.authenticatedPassengerId
+      ) {
+        return res.status(409).json({
+          quote_expired: true,
+          error: "Please refresh your personalised fare quote."
+        });
+      }
+    }
+
     verifiedFare = quotePayload.fare;
     const quotedFare = Number(fare_amount);
     const baseFare = Number(verifiedFare.fare);
@@ -1685,7 +1749,9 @@ app.post("/bookings", async (req, res) => {
       }
     }
 
-    const passengerAmount = Math.max(0, baseFare - discountAmount);
+    let passengerAmount = Math.max(0, baseFare - discountAmount);
+    let loyaltyRewardId = null;
+    let loyaltyDiscount = 0;
 
     console.log("Base Fare:", baseFare);
     console.log("Discount:", discountAmount);
@@ -1810,6 +1876,61 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           });
         }
       }
+      // RouteX automatic loyalty discount
+      if (
+        process.env.ROUTEX_LOYALTY_ENABLED === "true" &&
+        discountAmount === 0 &&
+        Number(baseFare) >= 20
+      ) {
+        const loyaltyResult = await bookingClient.query(`
+          SELECT id, reward_amount
+          FROM public.routex_loyalty_rewards
+          WHERE passenger_id = $1
+            AND status = 'available'
+            AND reward_amount <= $2
+          ORDER BY milestone_rides ASC
+          LIMIT 1
+          FOR UPDATE
+        `, [passenger_id, baseFare]);
+
+        if (loyaltyResult.rows.length > 0) {
+          const reward = loyaltyResult.rows[0];
+
+          loyaltyRewardId = reward.id;
+          loyaltyDiscount = Number(reward.reward_amount);
+          discountAmount = loyaltyDiscount;
+          passengerAmount = Math.max(
+            0,
+            Number(baseFare) - discountAmount
+          );
+        }
+      }
+
+      if (process.env.ROUTEX_LOYALTY_ENABLED === "true") {
+        const quotedRewardId =
+          quotePayload.loyalty?.reward_id ?? null;
+
+        const actualRewardId =
+          loyaltyRewardId === null
+            ? null
+            : String(loyaltyRewardId);
+
+        const quotedDiscount =
+          Number(quotePayload.loyalty?.discount || 0);
+
+        if (
+          quotedRewardId !== actualRewardId ||
+          Math.abs(quotedDiscount - loyaltyDiscount) > 0.01
+        ) {
+          await bookingClient.query("ROLLBACK");
+
+          return res.status(409).json({
+            quote_expired: true,
+            error: "Your loyalty discount has changed. Please review your refreshed fare."
+          });
+        }
+      }
+
       const bookingResult = await bookingClient.query(
         `
       INSERT INTO trip_bookings
@@ -1844,7 +1965,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           baseFare,
           discountAmount,
           passengerAmount,
-          promo_code || null,
+          loyaltyRewardId !== null ? null : (promo_code || null),
           pickup_address,
           dropoff_address,
           travel_date,
@@ -1862,6 +1983,23 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
       );
 
       newBooking = bookingResult.rows[0];
+
+      if (loyaltyRewardId !== null) {
+        const reservedReward = await bookingClient.query(`
+          UPDATE public.routex_loyalty_rewards
+          SET status = 'reserved',
+              booking_id = $1,
+              reserved_at = NOW()
+          WHERE id = $2
+            AND status = 'available'
+            AND passenger_id = $3
+          RETURNING id
+        `, [newBooking.id, loyaltyRewardId, passenger_id]);
+
+        if (reservedReward.rowCount !== 1) {
+          throw new Error("Unable to reserve loyalty reward.");
+        }
+      }
       await bookingClient.query("COMMIT");
     } catch (bookingError) {
       await bookingClient.query("ROLLBACK");
@@ -1949,6 +2087,8 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
       message: "Booking created",
       fare: baseFare,
       discount: discountAmount,
+      loyalty_discount: loyaltyDiscount,
+      loyalty_applied: loyaltyRewardId !== null,
       passenger_amount: passengerAmount,
       pricing_method: verifiedFare.pricing_method,
       distance_km: verifiedFare.distance_km,
@@ -2272,7 +2412,7 @@ app.get("/scheduled-rides", async (req, res) => {
 });
 
 // Scheduled rides can be cancelled while still Scheduled or Waiting.
-app.patch("/scheduled-bookings/:id/cancel", async (req, res) => {
+app.patch("/scheduled-bookings/:id/cancel", authenticatePackagePassenger, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -2283,13 +2423,13 @@ app.patch("/scheduled-bookings/:id/cancel", async (req, res) => {
           booking_status = 'Cancelled',
           trip_status = 'Cancelled',
           expires_at = NULL
-        WHERE id = $1
+        WHERE id = $1 AND passenger_id = $2
           AND ride_type = 'scheduled'
           AND trip_status IN ('Scheduled', 'Waiting')
           AND assigned_driver_id IS NULL
         RETURNING *
       `,
-      [id],
+      [id, req.authenticatedPassengerId],
     );
 
     if (result.rows.length === 0) {
@@ -2584,7 +2724,7 @@ app.get("/trips/:id/manifest", async (req, res) => {
     });
   }
 });
-app.patch("/bookings/:id/cancel", async (req, res) => {
+app.patch("/bookings/:id/cancel", authenticatePackagePassenger, async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -2595,12 +2735,12 @@ app.patch("/bookings/:id/cancel", async (req, res) => {
       SET
         booking_status = 'Expired',
         trip_status = 'Expired'
-      WHERE id = $1
+      WHERE id = $1 AND passenger_id = $2
         AND booking_status = 'Waiting'
         AND expires_at IS NOT NULL
         AND expires_at <= NOW()
       `,
-      [id],
+      [id, req.authenticatedPassengerId],
     );
 
     const result = await pool.query(
@@ -2609,12 +2749,12 @@ app.patch("/bookings/:id/cancel", async (req, res) => {
       SET
         booking_status = 'Cancelled',
         trip_status = 'Cancelled'
-      WHERE id = $1
+      WHERE id = $1 AND passenger_id = $2
         AND booking_status = 'Waiting'
         AND (expires_at IS NULL OR expires_at > NOW())
       RETURNING *
       `,
-      [id],
+      [id, req.authenticatedPassengerId],
     );
 
     if (result.rows.length === 0) {
@@ -6331,6 +6471,120 @@ app.get("/admin/bookings", async (req, res) => {
     });
   }
 });
+function authenticateReimbursementAdmin(req, res, next) {
+  const expected = process.env.ADMIN_DASHBOARD_KEY;
+  const provided = req.get("X-RouteX-Admin-Key") || "";
+
+  if (!expected || !provided) {
+    return res.status(403).json({
+      error: "Admin access required"
+    });
+  }
+
+  const a = Buffer.from(expected);
+  const b = Buffer.from(provided);
+
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(403).json({
+      error: "Admin access denied"
+    });
+  }
+
+  next();
+}
+
+app.get("/admin/driver-reimbursements",
+  authenticateReimbursementAdmin,
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT
+          r.id,
+          r.booking_id,
+          r.driver_id,
+          d.full_name AS driver_name,
+          r.reimbursement_type,
+          r.amount,
+          r.status,
+          r.created_at,
+          r.paid_at,
+          r.payment_reference,
+          b.fare_amount,
+          b.passenger_amount
+        FROM public.routex_driver_reimbursements r
+        JOIN public.drivers d
+          ON d.id = r.driver_id
+        JOIN public.trip_bookings b
+          ON b.id = r.booking_id
+        ORDER BY
+          CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END,
+          r.created_at DESC
+      `);
+
+      return res.json(result.rows);
+    } catch (error) {
+      console.error("ADMIN REIMBURSEMENTS ERROR:", error);
+
+      return res.status(500).json({
+        error: "Unable to load reimbursements"
+      });
+    }
+  }
+);
+
+app.post("/admin/driver-reimbursements/:id/paid",
+  authenticateReimbursementAdmin,
+  async (req, res) => {
+    try {
+      const id = req.params.id;
+
+      if (!/^[1-9]\d{0,17}$/.test(id)) {
+        return res.status(400).json({
+          error: "Invalid reimbursement ID"
+        });
+      }
+
+      const reference = String(
+        req.body?.payment_reference || ""
+      ).trim();
+
+      if (reference.length > 200) {
+        return res.status(400).json({
+          error: "Payment reference is too long"
+        });
+      }
+
+      const result = await pool.query(`
+        UPDATE public.routex_driver_reimbursements
+        SET
+          status = 'paid',
+          paid_at = NOW(),
+          payment_reference = $2
+        WHERE id = $1
+          AND status = 'pending'
+        RETURNING *
+      `, [id, reference || null]);
+
+      if (result.rowCount !== 1) {
+        return res.status(409).json({
+          error: "Reimbursement already paid or not found"
+        });
+      }
+
+      return res.json({
+        message: "Reimbursement marked as paid",
+        reimbursement: result.rows[0]
+      });
+    } catch (error) {
+      console.error("REIMBURSEMENT PAYMENT ERROR:", error);
+
+      return res.status(500).json({
+        error: "Unable to record payment"
+      });
+    }
+  }
+);
+
 app.get("/admin/package-deliveries", async (req, res) => {
   const expected = process.env.ADMIN_DASHBOARD_KEY;
   const provided = req.get("X-RouteX-Admin-Key") || "";
@@ -7812,6 +8066,77 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
 
 // ===== End regional fare requests =====
 
+async function getRouteXLoyaltyPreview(req, baseFare) {
+  const preview = {
+    passenger_id: null,
+    reward_id: null,
+    discount: 0
+  };
+
+  if (process.env.ROUTEX_LOYALTY_ENABLED !== "true") {
+    return preview;
+  }
+
+  const match = /^Bearer (.+)$/i.exec(
+    String(req.headers.authorization || "")
+  );
+
+  if (!match) return preview;
+
+  const secret = process.env.PASSENGER_JWT_SECRET;
+
+  if (!secret) {
+    throw new Error("Passenger authentication unavailable.");
+  }
+
+  let identity;
+
+  try {
+    identity = jwt.verify(match[1], secret, {
+      algorithms: ["HS256"]
+    });
+  } catch {
+    return preview;
+  }
+
+  const passengerId = Number(identity.passengerId);
+
+  if (
+    identity.role !== "passenger" ||
+    !Number.isSafeInteger(passengerId) ||
+    passengerId <= 0
+  ) {
+    return preview;
+  }
+
+  preview.passenger_id = passengerId;
+
+  if (
+    String(req.query.promo_code || "").trim().toUpperCase()
+      === "WELCOME20" ||
+    Number(baseFare) < 20
+  ) {
+    return preview;
+  }
+
+  const result = await pool.query(`
+    SELECT id, reward_amount
+    FROM public.routex_loyalty_rewards
+    WHERE passenger_id = $1
+      AND status = 'available'
+      AND reward_amount <= $2
+    ORDER BY milestone_rides ASC
+    LIMIT 1
+  `, [passengerId, baseFare]);
+
+  if (result.rows.length > 0) {
+    preview.reward_id = String(result.rows[0].id);
+    preview.discount = Number(result.rows[0].reward_amount);
+  }
+
+  return preview;
+}
+
 app.get("/calculate-fare", async (req, res) => {
   console.log("FARE INPUT:", {
     pickup_area: req.query.pickup_area,
@@ -7927,7 +8252,13 @@ const nightPricing = calculateRouteXNightFare(
   fare: nightPricing.journey_fare + pickupSurcharge,
 };
 
-   const quotePayload = {
+   const loyaltyPreview = await getRouteXLoyaltyPreview(
+      req,
+      Number(fare.fare)
+    );
+
+    const quotePayload = {
+      loyalty: loyaltyPreview,
   pickup_area: String(req.query.pickup_area || ""),
   dropoff_area: String(req.query.dropoff_area || ""),
   pickup_lat: pickupLat,
@@ -7952,6 +8283,12 @@ const nightPricing = calculateRouteXNightFare(
       quote_expires_at: quotePayload.expires_at,
     });
     return res.json({
+      loyalty_discount: loyaltyPreview.discount,
+      loyalty_applied: loyaltyPreview.discount > 0,
+      passenger_amount: Math.max(
+        0,
+        Number(fare.fare) - loyaltyPreview.discount
+      ),
       ...fare,
       fare_quote_token,
       quote_expires_at: quotePayload.expires_at,

@@ -1020,14 +1020,12 @@ const response = await fetch(
                                 <p className="text-[9px] font-semibold text-[#ff6846]">
                                   Passenger pays R
                                   {Number(
-                                    ride.passenger_amount ??
-                                      ride.fare_amount ??
-                                      0,
+                                    ride.passenger_amount ?? Math.max(0, Number(ride.fare_amount || 0) - Number(ride.discount_amount || 0)),
                                   ).toFixed(0)}
                                 </p>
 
                                 <p className="mt-0.5 text-[8px] font-semibold text-[#92959b] dark:text-[#a9acb6]">
-                                  RouteX promo R
+                                  RouteX reimbursement R
                                   {Number(ride.discount_amount).toFixed(0)}
                                 </p>
                               </div>
@@ -1193,14 +1191,12 @@ const response = await fetch(
                               <p className="text-[9px] font-semibold text-[#ff6846]">
                                 Passenger pays R
                                 {Number(
-                                  ride.passenger_amount ??
-                                    ride.fare_amount ??
-                                    0,
+                                  ride.passenger_amount ?? Math.max(0, Number(ride.fare_amount || 0) - Number(ride.discount_amount || 0)),
                                 ).toFixed(0)}
                               </p>
 
                               <p className="mt-0.5 text-[8px] font-semibold text-[#92959b] dark:text-[#a9acb6]">
-                                RouteX promo R
+                                RouteX reimbursement R
                                 {Number(ride.discount_amount).toFixed(0)}
                               </p>
                             </div>
@@ -1402,11 +1398,32 @@ const response = await fetch(
                         <div className="mt-4 flex items-center justify-between">
                           <div>
                             <p className="text-[7px] font-extrabold uppercase tracking-[0.1em] text-[#92959b] dark:text-[#a9acb6]">
-                              Fare
+                              Full fare
                             </p>
                             <p className="mt-0.5 text-[17px] font-semibold">
                               R{Number(ride.fare_amount || 0).toFixed(0)}
                             </p>
+
+                            {Number(ride.discount_amount || 0) > 0 && (
+                              <div className="mt-1">
+                                <p className="text-[9px] font-semibold text-[#ff6846]">
+                                  Passenger pays R
+                                  {Number(
+                                    ride.passenger_amount ??
+                                    Math.max(
+                                      0,
+                                      Number(ride.fare_amount || 0) -
+                                      Number(ride.discount_amount || 0)
+                                    )
+                                  ).toFixed(0)}
+                                </p>
+
+                                <p className="mt-0.5 text-[8px] font-semibold text-[#92959b] dark:text-[#a9acb6]">
+                                  RouteX reimbursement R
+                                  {Number(ride.discount_amount).toFixed(0)}
+                                </p>
+                              </div>
+                            )}
                           </div>
                           <p className="text-[8px] font-semibold text-[#ff6846]">
                             BK-{ride.id.toString().padStart(4, "0")}
@@ -1605,12 +1622,12 @@ const response = await fetch(
                             <p className="text-[9px] font-semibold text-[#ff6846]">
                               Passenger pays R
                               {Number(
-                                ride.passenger_amount ?? ride.fare_amount ?? 0,
+                                ride.passenger_amount ?? Math.max(0, Number(ride.fare_amount || 0) - Number(ride.discount_amount || 0)),
                               ).toFixed(0)}
                             </p>
 
                             <p className="mt-0.5 text-[8px] font-semibold text-[#92959b] dark:text-[#a9acb6]">
-                              RouteX promo R
+                              RouteX reimbursement R
                               {Number(ride.discount_amount).toFixed(0)}
                             </p>
                           </div>
@@ -1709,14 +1726,12 @@ const response = await fetch(
                               <p className="text-[9px] font-semibold text-[#ff6846]">
                                 Passenger pays R
                                 {Number(
-                                  ride.passenger_amount ??
-                                    ride.fare_amount ??
-                                    0,
+                                  ride.passenger_amount ?? Math.max(0, Number(ride.fare_amount || 0) - Number(ride.discount_amount || 0)),
                                 ).toFixed(0)}
                               </p>
 
                               <p className="mt-0.5 text-[8px] font-semibold text-[#92959b] dark:text-[#a9acb6]">
-                                RouteX promo R
+                                RouteX reimbursement R
                                 {Number(ride.discount_amount).toFixed(0)}
                               </p>
                             </div>
