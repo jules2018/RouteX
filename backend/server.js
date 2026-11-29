@@ -4838,9 +4838,17 @@ app.get("/trip-requests", authenticateDriver, async (req, res) => {
  WHERE tb.booking_status = 'Waiting'
 AND tb.assigned_driver_id IS NULL
 AND tb.ride_type = 'now'
+AND EXISTS (
+    SELECT 1
+    FROM drivers eligible_driver
+    WHERE eligible_driver.id = $1
+      AND eligible_driver.status = 'Available'
+      AND eligible_driver.is_online = true
+      AND eligible_driver.last_online_at > NOW() - INTERVAL '30 minutes'
+)
 AND (tb.expires_at IS NULL OR tb.expires_at > NOW())
   ORDER BY tb.id DESC
-`);
+`, [req.authenticatedDriverId]);
     res.json(result.rows);
   } catch (error) {
     res.status(500).json({
