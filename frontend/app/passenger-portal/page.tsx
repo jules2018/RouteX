@@ -1394,6 +1394,7 @@ export default function PassengerPortalPage() {
                   label="Pickup"
                   value={activeTrip.pickup_address || "Pickup"}
                 />
+                <PassengerRouteStops ride={activeTrip} />
                 <div className="ml-[5px] h-4 border-l border-dashed border-[#b5b8be] dark:border-[#525662]" />
                 <RoutePoint
                   type="destination"
@@ -1723,6 +1724,7 @@ export default function PassengerPortalPage() {
                               label="Pickup"
                               value={ride.pickup_address}
                             />
+                <PassengerRouteStops ride={ride} />
                             <div className="ml-[5px] h-4 border-l border-dashed border-[#b5b8be] dark:border-[#525662]" />
                             <RoutePoint
                               type="destination"
@@ -2301,5 +2303,60 @@ function CheckSmallIcon() {
     >
       <path d="m5 12 4 4L19 6" />
     </svg>
+  );
+}
+
+function PassengerRouteStops({ ride }: { ride: any }) {
+  const stops = Array.isArray(ride.intermediate_stops)
+    ? [...ride.intermediate_stops].sort(
+        (a, b) => a.stop_order - b.stop_order
+      )
+    : [];
+
+  const inProgress = ride.trip_status === "In Progress";
+  const nextStop = stops.find(s => !s.departed_at);
+
+  return (
+    <>
+      {stops.map(stop => (
+        <div key={stop.stop_order}>
+          <div className="ml-[5px] h-4 border-l border-dashed border-[#b5b8be] dark:border-[#525662]" />
+
+          <div className="flex items-start gap-3">
+            <span className={`-ml-[4px] mt-0.5 flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+              stop.departed_at
+                ? "bg-green-600 text-white"
+                : "bg-[#ed704d] text-white"
+            }`}>
+              {stop.departed_at ? "\u2713" : stop.stop_order}
+            </span>
+
+            <div className="min-w-0">
+              <p className="text-[9px] font-bold uppercase tracking-[0.11em] text-[#687589] dark:text-[#aeb1bd]">
+                Stop {stop.stop_order}
+              </p>
+
+              <p className="mt-1 break-words text-[14px] font-medium leading-5">
+                {stop.address || "Location unavailable"}
+              </p>
+
+              {stop.departed_at ? (
+                <p className="mt-1 text-[10px] font-medium text-green-700 dark:text-green-300">
+                  Completed
+                </p>
+              ) : stop.arrived_at ? (
+                <p className="mt-1 text-[10px] font-medium text-[#c94e2d] dark:text-[#ff9675]">
+                  Arrived at stop
+                </p>
+              ) : inProgress && nextStop?.stop_order === stop.stop_order ? (
+                <p className="mt-1 text-[10px] font-semibold text-[#263750] dark:text-white">
+                  Next stop
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ))}
+    </>
   );
 }

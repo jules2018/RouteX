@@ -2,16 +2,29 @@
 import { useEffect, useRef, useState } from "react";
 import { API_URL } from "../lib/api";
 import RouteXCapacityLabel from "./RouteXCapacityLabel";
+import type { RouteXStop } from "./RouteXStopSelector";
 
 type FareOffer = { id: number; driver_id: number; offered_fare: number; response: string; status: string; loyalty_discount?: number; passenger_amount?: number };
-type FareRequest = { pickup_lat?: number | string; pickup_lng?: number | string; passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[]; loyalty_discount?: number; expected_loyalty_discount?: number | string | null; booking_id?: number | string | null };
+type FareRequest = {
+  pickup_address?: string;
+  dropoff_address?: string;
+  intermediate_stops?: Array<{
+    stop_order: number;
+    address: string;
+    area?: string | null;
+    lat: number;
+    lng: number;
+    arrived_at?: string | null;
+    departed_at?: string | null;
+  }>;
+ pickup_lat?: number | string; pickup_lng?: number | string; passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[]; loyalty_discount?: number; expected_loyalty_discount?: number | string | null; booking_id?: number | string | null };
 const headers = (token: string) => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
 const MIN_OFFER = 20;
 const MAX_OFFER = 10000;
 const OFFER_STEP = 5;
 const clampOffer = (value: number) => Math.min(MAX_OFFER, Math.max(MIN_OFFER, Math.round(value / OFFER_STEP) * OFFER_STEP));
 
-export function PassengerRegionalOffers({ passengerCount, suggestedFare, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { passengerCount?: number; suggestedFare: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
+export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { stops?: RouteXStop[]; passengerCount?: number; suggestedFare: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
   const [amount, setAmount] = useState(() => clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : MIN_OFFER));
   const [request, setRequest] = useState<FareRequest | null>(null);
   const trackedRequestId = useRef<number | null>(null);
@@ -204,7 +217,7 @@ export function PassengerRegionalOffers({ passengerCount, suggestedFare, loyalty
     try {
       const r = await fetch(`${API_URL}/regional-fare-requests`, {
         method: "POST", headers: headers(t),
-        body: JSON.stringify({ fare_quote_token: quoteToken, ...(passengerCount !== undefined ? { passenger_count: passengerCount } : {}), pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount }),
+        body: JSON.stringify({ fare_quote_token: quoteToken, ...(stops?.length ? { stops } : {}), ...(passengerCount !== undefined ? { passenger_count: passengerCount } : {}), pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount }),
       });
       const data = await r.json();
       if (!r.ok) throw Error(data.error || "Could not submit offer.");
@@ -328,10 +341,35 @@ export function PassengerRegionalOffers({ passengerCount, suggestedFare, loyalty
         <div className="mt-6 rounded-[28px] bg-[#e9edf5] p-5 shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:bg-[#24262e] dark:shadow-none">
           <div className="flex items-center justify-between"><span className="text-[9px] font-bold uppercase tracking-widest text-[#e95432]">Your trip</span><span className="text-[9px] text-[#6c7280] dark:text-white/70"><span className="mr-2 inline-block h-2 w-2 rounded-full bg-green-500" />{onlineCount} online</span></div>
           <div className="mt-5 rounded-[20px] p-4 shadow-[inset_3px_3px_7px_rgba(0,0,0,0.10),inset_-3px_-3px_7px_rgba(255,255,255,0.9)] dark:bg-[#263244] dark:shadow-none">
-            <div className="flex items-start gap-3"><span className="mt-1 h-3 w-3 shrink-0 rounded-full border-2 border-[#263750] dark:border-white" /><div className="min-w-0"><p className="truncate text-sm font-medium">{pickupAddress}</p><p className="mt-1 text-[8px] uppercase tracking-widest opacity-60">Pickup</p></div></div>
+            <div className="flex items-start gap-3"><span className="mt-1 h-3 w-3 shrink-0 rounded-full border-2 border-[#263750] dark:border-white" /><div className="min-w-0"><p className="break-words text-sm font-medium">{request.pickup_address || "Loading pickup..."}</p><p className="mt-1 text-[8px] uppercase tracking-widest opacity-60">Pickup</p></div></div>
+            {(Array.isArray(request.intermediate_stops)
+              ? [...request.intermediate_stops].sort(
+                  (a, b) => a.stop_order - b.stop_order
+                )
+              : []).map(stop => (
+                <div key={stop.stop_order}>
+                  <div className="ml-[5px] my-2 h-4 border-l border-dashed border-[#ed704d]/60" />
+                  <div className="flex items-start gap-3">
+                    <span className="-ml-[3px] flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-full bg-[#ed704d] text-[10px] font-bold text-white">
+                      {stop.stop_order}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="break-words text-sm font-medium">
+                        {stop.address}
+                      </p>
+                      <p className="mt-1 text-[8px] uppercase tracking-widest opacity-60">
+                        Stop {stop.stop_order}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ))}
             <div className="ml-[5px] my-2 h-6 w-px bg-[#e95432]/50" />
-            <div className="flex items-start gap-3"><span className="mt-1 h-3 w-3 shrink-0 rounded-[3px] bg-[#e95432]" /><div className="min-w-0"><p className="truncate text-sm font-medium">{dropoffAddress}</p><p className="mt-1 text-[8px] uppercase tracking-widest opacity-60">Destination</p></div></div>
+            <div className="flex items-start gap-3"><span className="mt-1 h-3 w-3 shrink-0 rounded-[3px] bg-[#e95432]" /><div className="min-w-0"><p className="break-words text-sm font-medium">{request.dropoff_address || "Loading destination..."}</p><p className="mt-1 text-[8px] uppercase tracking-widest opacity-60">Destination</p></div></div>
           </div>
+          <p className="mt-3 px-1 text-[10px] leading-relaxed text-[#657184] dark:text-white/60">
+            Your submitted route is fixed. Cancel this offer to change your journey.
+          </p>
           <div className="mt-5 flex items-end justify-between"><div><p className="text-[8px] uppercase tracking-widest opacity-60">Your offer</p><p className="mt-1 text-[28px] font-bold text-[#e95432]">R{Number(request.passenger_offer).toFixed(2)}</p></div><div className="text-right"><p className="text-[8px] uppercase tracking-widest opacity-60">Ride type</p><p className="mt-1 text-[10px] font-semibold">Offer Your Fare</p></div></div>
           <div className="mt-5 flex items-center justify-between rounded-[20px] bg-[#e1e3e9] px-4 py-4 shadow-[inset_3px_3px_7px_rgba(0,0,0,0.22),6px_6px_12px_rgba(0,0,0,0.08)] dark:bg-[#202126]"><div><p className="text-[9px] font-semibold uppercase tracking-widest"><span className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-[#ed704d]" />Finding your driver</p><p className="mt-1 text-[9px] opacity-60">Waiting for driver responses</p></div><p className="text-[23px] font-bold tabular-nums">{Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2,"0")}</p></div>
           <p className="mb-2 mt-5 text-[9px] font-bold uppercase tracking-widest opacity-60">Available nearby</p>
@@ -535,7 +573,17 @@ export function PassengerRegionalOffers({ passengerCount, suggestedFare, loyalty
   </section>;
 }
 
-type DriverRequest = { passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; pickup_address: string; dropoff_address: string; suggested_fare: number; passenger_offer: number; expires_at: string; distance_km?: number | null; my_response?: string | null; my_fare?: number | null; my_status?: string | null };
+type DriverRequest = {
+  intermediate_stops?: Array<{
+    stop_order: number;
+    address: string;
+    area?: string | null;
+    lat: number;
+    lng: number;
+    arrived_at?: string | null;
+    departed_at?: string | null;
+  }>;
+ passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; pickup_address: string; dropoff_address: string; suggested_fare: number; passenger_offer: number; expires_at: string; distance_km?: number | null; my_response?: string | null; my_fare?: number | null; my_status?: string | null };
 export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) {
   const [requests, setRequests] = useState<DriverRequest[]>([]);
   const [counter, setCounter] = useState<Record<number, number>>({});
@@ -591,12 +639,42 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
     };
   }, [isAvailable]);
   async function respond(id: number, response: "accept" | "counter" | "decline", passengerOffer: number) {
+    const routeRequest = requests.find(r => r.id === id);
+
+    if (!routeRequest) {
+      setError("Fare request unavailable. Please refresh.");
+      return;
+    }
+
+    const routeStops = Array.isArray(routeRequest.intermediate_stops)
+      ? [...routeRequest.intermediate_stops].sort(
+          (a, b) => a.stop_order - b.stop_order
+        )
+      : [];
+
+    const acknowledgedStops = routeStops.map(s => ({
+      stop_order: Number(s.stop_order),
+      address: s.address
+    }));
+
+    if (response !== "decline" && routeStops.length > 0) {
+      const route = [
+        `Pickup: ${routeRequest.pickup_address}`,
+        ...routeStops.map(s => `Stop ${s.stop_order}: ${s.address}`),
+        `Destination: ${routeRequest.dropoff_address}`
+      ].join("\n");
+
+      if (!window.confirm(
+        `Confirm the full RouteX journey:\n\n${route}\n\nContinue with your response?`
+      )) return;
+    }
+
     setError(""); const token = localStorage.getItem("driverToken"); if (!token) { setError("Sign in again."); return; }
     const fare = response === "counter" ? (counter[id] ?? clampOffer(passengerOffer)) : passengerOffer;
     if (response === "counter" && (!Number.isFinite(fare) || fare < 20 || fare > 10000 || Math.round(fare * 100) !== fare * 100)) { setError("Enter a valid counteroffer (R20–R10,000)."); return; }
     setBusy(id);
     try {
-      const r = await fetch(`${API_URL}/driver/regional-fare-requests/${id}/respond`, { method: "POST", headers: headers(token), body: JSON.stringify({ response, offered_fare: fare }) });
+      const r = await fetch(`${API_URL}/driver/regional-fare-requests/${id}/respond`, { method: "POST", headers: headers(token), body: JSON.stringify({ response, offered_fare: fare, acknowledged_stops: acknowledgedStops }) });
       const data = await r.json(); if (!r.ok) throw Error(data.error || "Unable to respond.");
       if (response === "decline") {
         hiddenDeclines.current.add(id);
@@ -615,7 +693,34 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
     <h3 className="text-[16px] font-bold">Fare offers</h3>
     <p className="mt-1 text-xs opacity-70">Review passenger offers and respond with your price.</p>
     {!isAvailable ? <p className="mt-2 text-xs">Go online and set Available to view requests.</p> : requests.length === 0 ? <p className="mt-2 text-xs">No fare offers available right now.</p> : requests.map(r => <div key={r.id} className="mt-3 rounded-[19px] bg-[#e9eef6] p-3 text-xs shadow-[inset_5px_5px_11px_#cbd3df,inset_-5px_-5px_11px_#ffffff] dark:bg-[#28384d] dark:shadow-[inset_5px_5px_11px_#182638,inset_-5px_-5px_11px_#354a64]">
-      <p className="font-semibold">{r.pickup_address} → {r.dropoff_address}</p>
+      <div className="space-y-2">
+  <div>
+    <p className="text-[9px] font-bold uppercase tracking-wider opacity-60">Pickup</p>
+    <p className="font-semibold">{r.pickup_address}</p>
+  </div>
+
+  {Array.isArray(r.intermediate_stops) &&
+    [...r.intermediate_stops]
+      .sort((a, b) => a.stop_order - b.stop_order)
+      .map(stop => (
+        <div key={stop.stop_order} className="flex items-center gap-3">
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#ed704d] text-[10px] font-bold text-white">
+            {stop.stop_order}
+          </span>
+          <div>
+            <p className="text-[9px] font-bold uppercase tracking-wider opacity-60">
+              Stop {stop.stop_order}
+            </p>
+            <p className="font-semibold">{stop.address}</p>
+          </div>
+        </div>
+      ))}
+
+  <div>
+    <p className="text-[9px] font-bold uppercase tracking-wider opacity-60">Destination</p>
+    <p className="font-semibold">{r.dropoff_address}</p>
+  </div>
+</div>
       <RouteXCapacityLabel ride={r} />
       <p className="mt-2 text-[11px] font-semibold text-[#52647d] dark:text-slate-200">
         📍 Trip distance: {r.distance_km != null && Number.isFinite(Number(r.distance_km))

@@ -62,6 +62,8 @@ export default function DriverPortalPage() {
   const [earningsError, setEarningsError] = useState(false);
   const [showEarningsHistory, setShowEarningsHistory] = useState(false);
   const [completingId, setCompletingId] = useState<number | null>(null);
+  const [stopBusyId, setStopBusyId] = useState<number | null>(null);
+  const stopProgressLock = useRef(false);
   const [showRecentTrips, setShowRecentTrips] = useState(false);
   const [driverSidebar, setDriverSidebar] = useState<"dashboard" | "earnings" | "trips" | "deliveries" | "profile" | null>(null);
   const [loadingScheduled, setLoadingScheduled] = useState(true);
@@ -667,7 +669,33 @@ const response = await fetch(`${API_URL}/drivers/${driver.id}/status`, {
     }
   };
 
-  const acceptRide = async (rideId: number) => {
+  const acceptRide = async (ride: any) => {
+    const rideId = Number(ride.id);
+
+    const stops = Array.isArray(ride.intermediate_stops)
+      ? [...ride.intermediate_stops].sort(
+          (a, b) => a.stop_order - b.stop_order
+        )
+      : [];
+
+    const acknowledgedStops = stops.map(s => ({
+      stop_order: Number(s.stop_order),
+      address: s.address
+    }));
+
+    if (stops.length > 0) {
+      const route = [
+        `Pickup: ${ride.pickup_address}`,
+        ...stops.map(s => `Stop ${s.stop_order}: ${s.address}`),
+        `Destination: ${ride.dropoff_address}`,
+        `Full fare: R${Number(ride.fare_amount).toFixed(2)}`
+      ].join("\n");
+
+      if (!window.confirm(
+        `Confirm your full RouteX journey:\n\n${route}\n\nAccept this route?`
+      )) return;
+    }
+
     if (!driver?.id) return;
 
     try {
@@ -683,7 +711,7 @@ const response = await fetch(
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ driverId: driver.id }),
+    body: JSON.stringify({ driverId: driver.id, acknowledged_stops: acknowledgedStops }),
   },
 );
 
@@ -871,6 +899,97 @@ const response = await fetch(`${API_URL}/trip-requests/${rideId}/start`, {
       );
     } finally {
       setStartingId(null);
+    }
+  };
+
+  const nextRideStop = (ride: any) => {
+    const stops = Array.isArray(ride.intermediate_stops)
+      ? [...ride.intermediate_stops].sort(
+          (a, b) => a.stop_order - b.stop_order
+        )
+      : [];
+
+    return stops.find(
+      (stop) => !stop.arrived_at || !stop.departed_at
+    );
+  };
+
+  const navigateRideLeg = (ride: any) => {
+    const stop = nextRideStop(ride);
+
+    const rawLat = stop ? stop.lat : ride.destination_lat;
+    const rawLng = stop ? stop.lng : ride.destination_lng;
+
+    const lat = Number(rawLat);
+    const lng = Number(rawLng);
+
+    if (
+      rawLat == null || rawLng == null ||
+      String(rawLat).trim() === "" ||
+      String(rawLng).trim() === "" ||
+      !Number.isFinite(lat) || !Number.isFinite(lng) ||
+      Math.abs(lat) > 90 || Math.abs(lng) > 180 ||
+      (lat === 0 && lng === 0)
+    ) {
+      showAppPopup(
+        "Navigation",
+        "Location coordinates are unavailable.",
+        "error"
+      );
+      return;
+    }
+
+    window.open(
+      `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+  };
+
+  const progressRideStop = async (ride: any) => {
+    const stop = nextRideStop(ride);
+
+    if (!driver?.id || !stop || stopProgressLock.current) return;
+
+    const action = stop.arrived_at ? "depart" : "arrive";
+
+    stopProgressLock.current = true;
+    setStopBusyId(ride.id);
+
+    try {
+      const token = localStorage.getItem("driverToken");
+
+      if (!token) throw new Error("Please sign in again.");
+
+      const response = await fetch(
+        `${API_URL}/trip-requests/${ride.id}/stops/${stop.stop_order}/progress`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ action }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data?.error || "Unable to update stop.");
+      }
+
+      await loadDriverRides(Number(driver.id));
+
+    } catch (error: any) {
+      showAppPopup(
+        "RouteX",
+        error?.message || "Unable to update stop.",
+        "error"
+      );
+    } finally {
+      stopProgressLock.current = false;
+      setStopBusyId(null);
     }
   };
 
@@ -1082,7 +1201,7 @@ const response = await fetch(
                 <p className="text-[8px] font-extrabold uppercase tracking-[0.15em] text-[#ff6846]">
                   Coming up
                 </p>
-                <h3 className="mt-0.5 text-[17px] font-semibold tracking-[-0.035em]">
+                <h3 className="mt-0.5 text-[22px] font-semibold tracking-tight tracking-[-0.035em]">
                   Scheduled rides
                 </h3>
               </div>
@@ -1095,13 +1214,13 @@ const response = await fetch(
             </div>
 
             {loadingScheduled ? (
-              <div className="rounded-[20px] bg-[#e9edf4] dark:bg-[#1c1e24] p-4 text-center shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+              <div className="rounded-[20px] bg-[#e9edf5] dark:bg-[#242b39] p-4 text-center shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                 <p className="text-[9px] font-bold text-[#92959b] dark:text-[#a9acb6]">
                   Loading scheduled rides...
                 </p>
               </div>
             ) : scheduledRides.length === 0 ? (
-              <div className="rounded-[20px] bg-[#e9edf4] dark:bg-[#1c1e24] p-4 text-center shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+              <div className="rounded-[20px] bg-[#e9edf5] dark:bg-[#242b39] p-4 text-center shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                 <p className="text-[9px] font-bold text-[#92959b] dark:text-[#a9acb6]">
                   No upcoming scheduled rides.
                 </p>
@@ -1116,7 +1235,7 @@ const response = await fetch(
                   return (
                     <div
                       key={ride.id}
-                      className="rounded-[23px] bg-[#e9edf4] dark:bg-[#1c1e24] p-4 shadow-[6px_6px_14px_#c3c5ca,-6px_-6px_14px_#ffffff] dark:shadow-[7px_7px_16px_#101116,-7px_-7px_16px_#30333d]"
+                      className="rounded-[23px] bg-[#e9edf5] dark:bg-[#242b39] p-4 shadow-[6px_6px_14px_#c3c5ca,-6px_-6px_14px_#ffffff] dark:shadow-[7px_7px_16px_#101116,-7px_-7px_16px_#30333d]"
                     >
                       <PassengerInfo ride={ride} />
 
@@ -1140,14 +1259,14 @@ const response = await fetch(
                         </div>
 
                         <div className="mt-4 flex items-start justify-between gap-4">
-                          <p className="text-[10px] font-semibold">Ride Now</p>
+                          <p className="text-[10px] font-semibold">Scheduled ride</p>
 
                           <div className="text-right">
                             <p className="text-[7px] font-extrabold uppercase tracking-[0.1em] text-[#92959b] dark:text-[#a9acb6]">
                               Full fare
                             </p>
 
-                            <p className="mt-0.5 text-[17px] font-semibold">
+                            <p className="mt-0.5 text-[22px] font-semibold tracking-tight">
                               R{Number(ride.fare_amount || 0).toFixed(0)}
                             </p>
                             <RouteXCapacityLabel ride={ride} />
@@ -1171,7 +1290,7 @@ const response = await fetch(
                         </div>
                       </div>
 
-                      <div className="mt-3 rounded-[16px] bg-[#e9edf4] dark:bg-[#1c1e24] px-3.5 py-3 shadow-[inset_2px_2px_5px_#c7c9ce,inset_-2px_-2px_5px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+                      <div className="mt-3 rounded-[16px] bg-[#e9edf5] dark:bg-[#242b39] px-3.5 py-3 shadow-[inset_2px_2px_5px_#c7c9ce,inset_-2px_-2px_5px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                         <div className="flex items-center gap-2.5">
                           <span className="h-[10px] w-[10px] shrink-0 rounded-full border-[3px] border-[#17191f] dark:border-[#f0f1f5]" />
                           <p className="min-w-0 flex-1 truncate text-[10px] font-semibold">
@@ -1205,7 +1324,7 @@ const response = await fetch(
                           </p>
                         </div>
 
-                        <div className="rounded-[10px] bg-[#e9edf4] dark:bg-[#1c1e24] px-2.5 py-2 text-center shadow-[inset_2px_2px_4px_#c7c9ce,inset_-2px_-2px_4px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+                        <div className="rounded-[10px] bg-[#e9edf5] dark:bg-[#242b39] px-2.5 py-2 text-center shadow-[inset_2px_2px_4px_#c7c9ce,inset_-2px_-2px_4px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                           <p className="text-[7px] font-bold uppercase tracking-[0.08em] text-[#9a9da3] dark:text-[#a9acb6]">
                             Booking
                           </p>
@@ -1222,7 +1341,7 @@ const response = await fetch(
                           status !== "available" ||
                           acceptingId === ride.id
                         }
-                        onClick={() => acceptRide(ride.id)}
+                        onClick={() => acceptRide(ride)}
                         className={`mt-3 w-full rounded-[14px] py-2.5 text-[9px] font-semibold transition active:scale-[0.985] ${
                           matchingActive && status === "available"
                             ? "bg-[#17191f] dark:bg-[#30333d] text-white shadow-[3px_3px_7px_#c4c6ca,-3px_-3px_7px_#ffffff] dark:shadow-[7px_7px_16px_#101116,-7px_-7px_16px_#30333d]"
@@ -1248,7 +1367,7 @@ const response = await fetch(
           {acceptedTrips.filter((ride) => ride.ride_type !== "scheduled")
             .length > 0 && (
             <section className="mt-7">
-              <p className="text-[8px] font-extrabold uppercase tracking-[0.15em] text-[#ff6846]">
+              <p className="text-[8px] font-extrabold uppercase tracking-[0.15em] text-[#ed704d]">
                 Driver assigned
               </p>
               <h3 className="mt-1 text-[19px] font-semibold tracking-[-0.035em]">
@@ -1261,11 +1380,11 @@ const response = await fetch(
                   .map((ride) => (
                     <div
                       key={ride.id}
-                      className="rounded-[23px] bg-[#e9edf4] dark:bg-[#1c1e24] p-4 shadow-[6px_6px_14px_#c3c5ca,-6px_-6px_14px_#ffffff] dark:shadow-[7px_7px_16px_#101116,-7px_-7px_16px_#30333d]"
+                      className="rounded-[24px] bg-[#e9edf5] dark:bg-[#242b39] p-4 shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:shadow-[7px_7px_18px_rgba(0,0,0,0.08),-7px_-7px_18px_rgba(48,51,61,0.85)]"
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3">
-                          <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e9edf4] dark:bg-[#1c1e24] shadow-[inset_3px_3px_6px_#c5c7cc,inset_-3px_-3px_6px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e9edf5] dark:bg-[#242b39] shadow-[inset_3px_3px_6px_#c5c7cc,inset_-3px_-3px_6px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                             {ride.passenger_profile_image ? (
                               <img
                                 src={ride.passenger_profile_image}
@@ -1277,7 +1396,7 @@ const response = await fetch(
                                 className="h-full w-full object-cover"
                               />
                             ) : (
-                              <span className="text-[15px] font-semibold text-[#ff6846]">
+                              <span className="text-[15px] font-semibold text-[#ed704d]">
                                 {(ride.full_name || ride.passenger_name || "P")
                                   .charAt(0)
                                   .toUpperCase()}
@@ -1311,7 +1430,7 @@ const response = await fetch(
                           </div>
                         </div>
 
-                        <span className="rounded-full bg-[#17191f] dark:bg-[#30333d] px-3 py-1.5 text-[8px] font-semibold text-white">
+                        <span className="rounded-full bg-[#263750] px-3 py-1.5 text-[8px] font-semibold text-white">
                           Accepted
                         </span>
                       </div>
@@ -1319,6 +1438,7 @@ const response = await fetch(
                       <RouteBox
                         pickup={ride.pickup_address}
                         destination={ride.dropoff_address}
+                        stops={ride.intermediate_stops}
                       />
 
                       <div className="mt-4 flex items-start justify-between">
@@ -1327,14 +1447,14 @@ const response = await fetch(
                             Full fare
                           </p>
 
-                          <p className="mt-0.5 text-[17px] font-semibold">
+                          <p className="mt-0.5 text-[22px] font-semibold tracking-tight">
                             R{Number(ride.fare_amount || 0).toFixed(0)}
                           </p>
                             <RouteXCapacityLabel ride={ride} />
 
                           {Number(ride.discount_amount || 0) > 0 && (
                             <div className="mt-1">
-                              <p className="text-[9px] font-semibold text-[#ff6846]">
+                              <p className="text-[9px] font-semibold text-[#ed704d]">
                                 Passenger pays R
                                 {Number(
                                   ride.passenger_amount ?? Math.max(0, Number(ride.fare_amount || 0) - Number(ride.discount_amount || 0)),
@@ -1349,7 +1469,7 @@ const response = await fetch(
                           )}
                         </div>
 
-                        <p className="text-[8px] font-semibold text-[#ff6846]">
+                        <p className="text-[8px] font-semibold text-[#ed704d]">
                           BK-{ride.id.toString().padStart(4, "0")}
                         </p>
                       </div>
@@ -1385,7 +1505,7 @@ const response = await fetch(
                               type="button"
                               disabled={arrivingId !== null}
                               onClick={() => markDriverArrived(ride.id)}
-                              className="w-full rounded-[14px] bg-[#ff6846] px-4 py-3 text-[11px] font-semibold text-white transition active:scale-[0.985] disabled:opacity-50"
+                              className="w-full rounded-[14px] bg-[#ed704d] px-4 py-3 text-[11px] font-semibold text-white transition active:scale-[0.985] disabled:opacity-50"
                             >
                               {arrivingId === ride.id
                                 ? "Confirming arrival..."
@@ -1413,16 +1533,16 @@ const response = await fetch(
                               );
                             }
                           }}
-                          className="rounded-[14px] bg-[#17191f] dark:bg-[#30333d] py-3 text-[9px] font-semibold text-white transition active:scale-[0.985]"
+className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg-[#e9edf5] px-3 py-3 text-[13px] font-semibold text-[#263750] shadow-[5px_5px_12px_#cbd2df,-5px_-5px_12px_#ffffff] dark:bg-[#242b39] dark:text-white dark:shadow-[5px_5px_12px_#171c26,-5px_-5px_12px_#343d4c] transition active:scale-[0.98] disabled:opacity-50"
                         >
-                          Navigate to pickup
+<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L22 22L12 16L2 22Z"/></svg><span>Navigate</span>
                         </button>
 
                         <button
                           type="button"
                           disabled={startingId === ride.id}
                           onClick={() => startRide(ride.id)}
-                          className="rounded-[14px] bg-[#ff6846] py-3 text-[9px] font-semibold text-white transition active:scale-[0.985] disabled:opacity-50"
+className="flex min-h-[52px] items-center justify-center rounded-[18px] bg-[#263750] px-3 py-3 text-[13px] font-semibold text-white shadow-[5px_5px_12px_rgba(31,45,72,0.22),-4px_-4px_10px_rgba(255,255,255,0.65)] dark:shadow-[5px_5px_12px_#171c26,-4px_-4px_10px_#343d4c] transition active:scale-[0.98] disabled:opacity-50"
                         >
                           {startingId === ride.id
                             ? "Starting..."
@@ -1433,7 +1553,7 @@ const response = await fetch(
   type="button"
   disabled={cancellingAcceptedId !== null || startingId === ride.id}
   onClick={() => cancelAcceptedRide(ride.id)}
-  className="mt-3 w-full rounded-xl border border-red-200 py-2 text-[10px] font-semibold text-red-600 dark:border-red-900 dark:text-red-400 disabled:opacity-50"
+className="mt-3 w-full rounded-xl py-2 text-[12px] font-medium text-[#69788d] dark:text-slate-400 hover:text-red-600 disabled:opacity-50"
 >
   {cancellingAcceptedId === ride.id ? "Cancelling..." : "Cancel ride"}
 </button>
@@ -1447,7 +1567,7 @@ const response = await fetch(
           {acceptedTrips.filter((ride) => ride.ride_type === "scheduled")
             .length > 0 && (
             <section className="mt-7">
-              <p className="text-[8px] font-extrabold uppercase tracking-[0.15em] text-[#ff6846]">
+              <p className="text-[8px] font-extrabold uppercase tracking-[0.15em] text-[#ed704d]">
                 Your upcoming pickup
               </p>
               <h3 className="mt-1 text-[19px] font-semibold tracking-[-0.035em]">
@@ -1472,11 +1592,11 @@ const response = await fetch(
                     return (
                       <div
                         key={ride.id}
-                        className="rounded-[23px] bg-[#e9edf4] dark:bg-[#1c1e24] p-4 shadow-[6px_6px_14px_#c3c5ca,-6px_-6px_14px_#ffffff] dark:shadow-[7px_7px_16px_#101116,-7px_-7px_16px_#30333d]"
+                        className="rounded-[24px] bg-[#e9edf5] dark:bg-[#242b39] p-4 shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:shadow-[7px_7px_18px_rgba(0,0,0,0.08),-7px_-7px_18px_rgba(48,51,61,0.85)]"
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex min-w-0 items-center gap-3">
-                            <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e9edf4] dark:bg-[#1c1e24] shadow-[inset_3px_3px_6px_#c5c7cc,inset_-3px_-3px_6px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+                            <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e9edf5] dark:bg-[#242b39] shadow-[inset_3px_3px_6px_#c5c7cc,inset_-3px_-3px_6px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                               {ride.passenger_profile_image ? (
                                 <img
                                   src={ride.passenger_profile_image}
@@ -1491,7 +1611,7 @@ const response = await fetch(
                                   }}
                                 />
                               ) : (
-                                <span className="text-[15px] font-semibold text-[#ff6846]">
+                                <span className="text-[15px] font-semibold text-[#ed704d]">
                                   {(
                                     ride.passenger_name ||
                                     ride.full_name ||
@@ -1528,7 +1648,7 @@ const response = await fetch(
 
                                   <a
                                     href={`tel:${ride.passenger_phone}`}
-                                    className="rounded-full bg-[#17191f] dark:bg-[#30333d] px-2.5 py-1 text-[8px] font-semibold text-white"
+                                    className="rounded-full bg-[#263750] px-2.5 py-1 text-[8px] font-semibold text-white"
                                   >
                                     Call
                                   </a>
@@ -1537,12 +1657,12 @@ const response = await fetch(
                             </div>
                           </div>
 
-                          <span className="shrink-0 rounded-full bg-[#17191f] dark:bg-[#30333d] px-3 py-1.5 text-[8px] font-semibold text-white">
+                          <span className="shrink-0 rounded-full bg-[#263750] px-3 py-1.5 text-[8px] font-semibold text-white">
                             Accepted
                           </span>
                         </div>
 
-                        <div className="mt-4 rounded-[16px] bg-[#e9edf4] dark:bg-[#1c1e24] px-4 py-3 shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+                        <div className="mt-4 rounded-[16px] bg-[#e9edf5] dark:bg-[#242b39] px-4 py-3 shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                           <p className="text-[7px] font-extrabold uppercase tracking-[0.12em] text-[#92959b] dark:text-[#a9acb6]">
                             Scheduled pickup
                           </p>
@@ -1555,6 +1675,7 @@ const response = await fetch(
                         <RouteBox
                           pickup={ride.pickup_address}
                           destination={ride.dropoff_address}
+                        stops={ride.intermediate_stops}
                         />
 
                         <div className="mt-4 flex items-center justify-between">
@@ -1562,14 +1683,14 @@ const response = await fetch(
                             <p className="text-[7px] font-extrabold uppercase tracking-[0.1em] text-[#92959b] dark:text-[#a9acb6]">
                               Full fare
                             </p>
-                            <p className="mt-0.5 text-[17px] font-semibold">
+                            <p className="mt-0.5 text-[22px] font-semibold tracking-tight">
                               R{Number(ride.fare_amount || 0).toFixed(0)}
                             </p>
                             <RouteXCapacityLabel ride={ride} />
 
                             {Number(ride.discount_amount || 0) > 0 && (
                               <div className="mt-1">
-                                <p className="text-[9px] font-semibold text-[#ff6846]">
+                                <p className="text-[9px] font-semibold text-[#ed704d]">
                                   Passenger pays R
                                   {Number(
                                     ride.passenger_amount ??
@@ -1588,7 +1709,7 @@ const response = await fetch(
                               </div>
                             )}
                           </div>
-                          <p className="text-[8px] font-semibold text-[#ff6846]">
+                          <p className="text-[8px] font-semibold text-[#ed704d]">
                             BK-{ride.id.toString().padStart(4, "0")}
                           </p>
                         </div>
@@ -1624,7 +1745,7 @@ const response = await fetch(
                               type="button"
                               disabled={arrivingId !== null}
                               onClick={() => markDriverArrived(ride.id)}
-                              className="w-full rounded-[14px] bg-[#ff6846] px-4 py-3 text-[11px] font-semibold text-white transition active:scale-[0.985] disabled:opacity-50"
+                              className="w-full rounded-[14px] bg-[#ed704d] px-4 py-3 text-[11px] font-semibold text-white transition active:scale-[0.985] disabled:opacity-50"
                             >
                               {arrivingId === ride.id
                                 ? "Confirming arrival..."
@@ -1655,14 +1776,14 @@ const response = await fetch(
                                 );
                               }
                             }}
-                            className={`rounded-[14px] py-3 text-[9px] font-semibold transition ${
-                              canNavigate
-                                ? "bg-[#17191f] dark:bg-[#30333d] text-white active:scale-[0.985]"
-                                : "cursor-not-allowed bg-[#d3d5da] dark:bg-[#30333d] text-[#8f9298] dark:text-[#a9acb6] shadow-[inset_2px_2px_5px_#c2c4c9,inset_-2px_-2px_5px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]"
-                            }`}
+className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg-[#e9edf5] px-3 py-3 text-[13px] font-semibold text-[#263750] shadow-[5px_5px_12px_#cbd2df,-5px_-5px_12px_#ffffff] dark:bg-[#242b39] dark:text-white dark:shadow-[5px_5px_12px_#171c26,-5px_-5px_12px_#343d4c] transition active:scale-[0.98] disabled:opacity-50"
+
+
+
+
                           >
-                            {canNavigate
-                              ? "Navigate to pickup"
+<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L22 22L12 16L2 22Z"/></svg>{canNavigate
+? "Navigate"
                               : `Navigate at ${formatRideTime(
                                   new Date(navigateOpensMs).toISOString(),
                                 )}`}
@@ -1672,11 +1793,11 @@ const response = await fetch(
                             type="button"
                             disabled={!canStart || startingId === ride.id}
                             onClick={() => startRide(ride.id)}
-                            className={`rounded-[14px] py-3 text-[9px] font-semibold transition ${
-                              canStart && startingId !== ride.id
-                                ? "bg-[#ff6846] text-white active:scale-[0.985]"
-                                : "cursor-not-allowed bg-[#d3d5da] dark:bg-[#30333d] text-[#8f9298] dark:text-[#a9acb6] shadow-[inset_2px_2px_5px_#c2c4c9,inset_-2px_-2px_5px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]"
-                            }`}
+className="flex min-h-[52px] items-center justify-center rounded-[18px] bg-[#263750] px-3 py-3 text-[13px] font-semibold text-white shadow-[5px_5px_12px_rgba(31,45,72,0.22),-4px_-4px_10px_rgba(255,255,255,0.65)] dark:shadow-[5px_5px_12px_#171c26,-4px_-4px_10px_#343d4c] transition active:scale-[0.98] disabled:opacity-50"
+
+
+
+
                           >
                             {startingId === ride.id
                               ? "Starting..."
@@ -1689,7 +1810,7 @@ const response = await fetch(
   type="button"
   disabled={cancellingAcceptedId !== null || startingId === ride.id}
   onClick={() => cancelAcceptedRide(ride.id)}
-  className="mt-3 w-full rounded-xl border border-red-200 py-2 text-[10px] font-semibold text-red-600 dark:border-red-900 dark:text-red-400 disabled:opacity-50"
+className="mt-3 w-full rounded-xl py-2 text-[12px] font-medium text-[#69788d] dark:text-slate-400 hover:text-red-600 disabled:opacity-50"
 >
   {cancellingAcceptedId === ride.id ? "Cancelling..." : "Cancel ride"}
 </button>
@@ -1715,7 +1836,7 @@ const response = await fetch(
           {/* IN PROGRESS RIDES */}
           {inProgressTrips.length > 0 && (
             <section className="mt-7">
-              <p className="text-[8px] font-extrabold uppercase tracking-[0.15em] text-[#ff6846]">
+              <p className="text-[8px] font-extrabold uppercase tracking-[0.15em] text-[#ed704d]">
                 Active trip
               </p>
               <h3 className="mt-1 text-[19px] font-semibold tracking-[-0.035em]">
@@ -1726,11 +1847,11 @@ const response = await fetch(
                 {inProgressTrips.map((ride) => (
                   <div
                     key={ride.id}
-                    className="rounded-[23px] bg-[#e9edf4] dark:bg-[#1c1e24] p-4 shadow-[6px_6px_14px_#c3c5ca,-6px_-6px_14px_#ffffff] dark:shadow-[7px_7px_16px_#101116,-7px_-7px_16px_#30333d]"
+                    className="rounded-[24px] bg-[#e9edf5] dark:bg-[#242b39] p-4 shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:shadow-[7px_7px_18px_rgba(0,0,0,0.08),-7px_-7px_18px_rgba(48,51,61,0.85)]"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3">
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e9edf4] dark:bg-[#1c1e24] shadow-[inset_3px_3px_6px_#c5c7cc,inset_-3px_-3px_6px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+                        <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e9edf5] dark:bg-[#242b39] shadow-[inset_3px_3px_6px_#c5c7cc,inset_-3px_-3px_6px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                           {ride.passenger_profile_image ? (
                             <img
                               src={ride.passenger_profile_image}
@@ -1742,7 +1863,7 @@ const response = await fetch(
                               className="h-full w-full object-cover"
                             />
                           ) : (
-                            <span className="text-[15px] font-semibold text-[#ff6846]">
+                            <span className="text-[15px] font-semibold text-[#ed704d]">
                               {(ride.full_name || ride.passenger_name || "P")
                                 .charAt(0)
                                 .toUpperCase()}
@@ -1776,7 +1897,7 @@ const response = await fetch(
                         </div>
                       </div>
 
-                      <span className="rounded-full bg-[#ff6846] px-3 py-1.5 text-[8px] font-semibold text-white">
+                      <span className="rounded-full bg-[#ed704d] px-3 py-1.5 text-[8px] font-semibold text-white">
                         In Progress
                       </span>
                     </div>
@@ -1784,6 +1905,7 @@ const response = await fetch(
                     <RouteBox
                       pickup={ride.pickup_address}
                       destination={ride.dropoff_address}
+                        stops={ride.intermediate_stops}
                     />
 
                     <div className="mt-4 flex items-start justify-between">
@@ -1792,14 +1914,14 @@ const response = await fetch(
                           Full fare
                         </p>
 
-                        <p className="mt-0.5 text-[17px] font-semibold">
+                        <p className="mt-0.5 text-[22px] font-semibold tracking-tight">
                           R{Number(ride.fare_amount || 0).toFixed(0)}
                         </p>
                             <RouteXCapacityLabel ride={ride} />
 
                         {Number(ride.discount_amount || 0) > 0 && (
                           <div className="mt-1">
-                            <p className="text-[9px] font-semibold text-[#ff6846]">
+                            <p className="text-[9px] font-semibold text-[#ed704d]">
                               Passenger pays R
                               {Number(
                                 ride.passenger_amount ?? Math.max(0, Number(ride.fare_amount || 0) - Number(ride.discount_amount || 0)),
@@ -1814,7 +1936,7 @@ const response = await fetch(
                         )}
                       </div>
 
-                      <p className="text-[8px] font-semibold text-[#ff6846]">
+                      <p className="text-[8px] font-semibold text-[#ed704d]">
                         BK-{ride.id.toString().padStart(4, "0")}
                       </p>
                     </div>
@@ -1822,28 +1944,27 @@ const response = await fetch(
                     <div className="mt-4 grid grid-cols-2 gap-3">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (ride.destination_lat && ride.destination_lng) {
-                            window.open(
-                              `https://www.google.com/maps/dir/?api=1&destination=${ride.destination_lat},${ride.destination_lng}`,
-                              "_blank",
-                            );
-                          }
-                        }}
-                        className="rounded-[14px] bg-[#17191f] dark:bg-[#30333d] py-3 text-[9px] font-semibold text-white"
+                        onClick={() => navigateRideLeg(ride)}
+className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg-[#e9edf5] px-3 py-3 text-[13px] font-semibold text-[#263750] shadow-[5px_5px_12px_#cbd2df,-5px_-5px_12px_#ffffff] dark:bg-[#242b39] dark:text-white dark:shadow-[5px_5px_12px_#171c26,-5px_-5px_12px_#343d4c] transition active:scale-[0.98] disabled:opacity-50"
                       >
-                        Navigate to destination
+<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2L22 22L12 16L2 22Z"/></svg><span>{nextRideStop(ride) ? `Navigate to stop ${nextRideStop(ride).stop_order}` : "Navigate"}</span>
                       </button>
 
                       <button
                         type="button"
-                        disabled={completingId === ride.id}
-                        onClick={() => completeRide(ride.id)}
-                        className="rounded-[14px] bg-[#ff6846] py-3 text-[9px] font-semibold text-white disabled:opacity-50"
+                        disabled={completingId === ride.id || stopBusyId !== null}
+                        onClick={() => nextRideStop(ride) ? progressRideStop(ride) : completeRide(ride.id)}
+                        className="flex min-h-[52px] items-center justify-center rounded-[18px] bg-[#263750] px-3 py-3 text-[13px] font-semibold text-white shadow-[5px_5px_12px_rgba(31,45,72,0.22),-4px_-4px_10px_rgba(255,255,255,0.65)] dark:shadow-[5px_5px_12px_#171c26,-4px_-4px_10px_#343d4c] transition active:scale-[0.98] disabled:opacity-50"
                       >
-                        {completingId === ride.id
-                          ? "Completing..."
-                          : "Complete ride"}
+                        {stopBusyId === ride.id
+  ? "Updating..."
+  : completingId === ride.id
+    ? "Completing..."
+    : nextRideStop(ride)
+      ? nextRideStop(ride).arrived_at
+        ? "Depart stop"
+        : "Arrived at stop"
+      : "Complete ride"}
                       </button>
                     </div>
                   </div>
@@ -1863,7 +1984,7 @@ const response = await fetch(
 
             {liveRequests.filter((ride) => ride.ride_type !== "scheduled")
               .length === 0 ? (
-              <div className="mt-4 rounded-[24px] bg-[#e9edf4] dark:bg-[#1c1e24] p-5 text-center shadow-[inset_4px_4px_9px_#c5c7cc,inset_-4px_-4px_9px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
+              <div className="mt-4 rounded-[24px] bg-[#e9edf5] dark:bg-[#242b39] p-5 text-center shadow-[inset_4px_4px_9px_#c5c7cc,inset_-4px_-4px_9px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[17px] text-[#ff6846]">
                   <RadarIcon />
                 </div>
@@ -1885,7 +2006,7 @@ const response = await fetch(
                   .map((ride) => (
                     <div
                       key={ride.id}
-                      className="rounded-[21px] bg-[#e9edf4] dark:bg-[#1c1e24] p-4 shadow-[5px_5px_12px_#c4c6ca,-5px_-5px_12px_#ffffff] dark:shadow-[7px_7px_16px_#101116,-7px_-7px_16px_#30333d]"
+                      className="rounded-[24px] bg-[#e9edf5] dark:bg-[#242b39] p-4 shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:shadow-[7px_7px_18px_rgba(0,0,0,0.08),-7px_-7px_18px_rgba(48,51,61,0.85)]"
                     >
                       <PassengerInfo ride={ride} />
 
@@ -1897,7 +2018,7 @@ const response = await fetch(
                             Full fare
                           </p>
 
-                          <p className="mt-0.5 text-[17px] font-semibold">
+                          <p className="mt-0.5 text-[22px] font-semibold tracking-tight">
                             R{Number(ride.fare_amount || 0).toFixed(0)}
                           </p>
                             <RouteXCapacityLabel ride={ride} />
@@ -1922,14 +2043,15 @@ const response = await fetch(
                       <RouteBox
                         pickup={ride.pickup_address}
                         destination={ride.dropoff_address}
+                        stops={ride.intermediate_stops}
                       />
                       <button
                         type="button"
                         disabled={
                           status !== "available" || acceptingId === ride.id
                         }
-                        onClick={() => acceptRide(ride.id)}
-                        className="mt-3 w-full rounded-[14px] bg-[#17191f] dark:bg-[#30333d] py-3 text-[9px] font-semibold text-white disabled:opacity-40"
+                        onClick={() => acceptRide(ride)}
+                        className="mt-3 w-full rounded-[14px] bg-[#263750] shadow-[4px_4px_10px_rgba(31,45,72,0.22),-3px_-3px_8px_rgba(255,255,255,0.55)] dark:shadow-[4px_4px_10px_#151922,-3px_-3px_8px_#343d4c] transition active:scale-[0.98] min-h-[48px] px-3 py-3 text-[12px] font-semibold text-white disabled:opacity-40"
                       >
                         {acceptingId === ride.id
                           ? "Accepting..."
@@ -2206,15 +2328,72 @@ function compactDriverAddress(value: unknown): string {
 function RouteBox({
   pickup,
   destination,
+  stops = [],
 }: {
   pickup: string;
   destination: string;
+  stops?: {
+    stop_order: number;
+    address: string;
+    arrived_at?: string | null;
+    departed_at?: string | null;
+  }[];
 }) {
+  const orderedStops = Array.isArray(stops)
+    ? [...stops].sort((a, b) => a.stop_order - b.stop_order)
+    : [];
+
   return (
-    <div className="mt-5 rounded-[19px] bg-[#e9edf4] dark:bg-[#1c1e24] px-4 py-4 shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
-      <RouteRow type="pickup" label="Pickup" value={compactDriverAddress(pickup)} />
+    <div className="mt-5 rounded-[20px] bg-[#e9edf5] dark:bg-[#242b39] px-4 py-4 shadow-[6px_6px_14px_#cbd2df,-6px_-6px_14px_#ffffff] dark:shadow-[6px_6px_14px_#171c26,-6px_-6px_14px_#343d4c]">
+      <RouteRow
+        type="pickup"
+        label="Pickup"
+        value={compactDriverAddress(pickup)}
+      />
+
+      {orderedStops.map((stop) => (
+        <div key={stop.stop_order}>
+          <div className="ml-[5px] h-5 border-l border-dashed border-[#b6b9bf] dark:border-[#50545f]" />
+
+          <div className="flex items-start gap-3">
+            <span className={`-ml-[4px] mt-0.5 flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+              stop.departed_at
+                ? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-200"
+                : "bg-[#ed704d] text-white shadow-[2px_2px_5px_rgba(237,112,77,0.25)]"
+            }`}>
+              {stop.departed_at ? "✓" : stop.stop_order}
+            </span>
+
+            <div className="min-w-0">
+              <p className="text-[9px] font-bold uppercase tracking-[0.11em] text-[#9a9da3] dark:text-[#a9acb6]">
+                Stop {stop.stop_order}
+              </p>
+
+              <p className="mt-1 break-words text-[14px] font-medium leading-5">
+                {compactDriverAddress(stop.address) || "Location unavailable"}
+              </p>
+
+              {stop.departed_at ? (
+                <p className="mt-1 text-[10px] font-medium text-green-700 dark:text-green-300">
+                  Completed
+                </p>
+              ) : stop.arrived_at ? (
+                <p className="mt-1 text-[10px] font-medium text-[#c94e2d] dark:text-[#ff9675]">
+                  Arrived at stop
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ))}
+
       <div className="ml-[5px] h-5 border-l border-dashed border-[#b6b9bf] dark:border-[#50545f]" />
-      <RouteRow type="destination" label="Destination" value={compactDriverAddress(destination)} />
+
+      <RouteRow
+        type="destination"
+        label="Destination"
+        value={compactDriverAddress(destination)}
+      />
     </div>
   );
 }
@@ -2232,14 +2411,14 @@ function RouteRow({
     <div className="flex items-start gap-3">
       <span
         className={`mt-1 h-[11px] w-[11px] shrink-0 rounded-full ${
-          type === "pickup" ? "border-[3px] border-[#17191f] dark:border-[#f0f1f5]" : "bg-[#ff6846]"
+          type === "pickup" ? "border-[3px] border-[#263750] dark:border-[#f0f1f5]" : "rounded-[3px] bg-[#ed704d]"
         }`}
       />
       <div className="min-w-0">
-        <p className="text-[8px] font-extrabold uppercase tracking-[0.11em] text-[#9a9da3] dark:text-[#a9acb6]">
+        <p className="text-[9px] font-bold uppercase tracking-[0.11em] text-[#9a9da3] dark:text-[#a9acb6]">
           {label}
         </p>
-        <p className="mt-1 text-[10px] font-semibold leading-4">
+        <p className="mt-1 break-words text-[14px] font-medium leading-5">
           {value || "Location unavailable"}
         </p>
       </div>

@@ -1297,7 +1297,15 @@ function applyLouisvaleMinimumFare(fare, pickupArea, dropoffArea) {
     fare: Math.max(Number(fare.fare), 100),
   };
 }
+const {
+  normalizeStops,
+  buildRouteCoordinates,
+  sameStops,
+  isRouteXMultiStopEnabled
+} = require("./routexMultiStop");
+
 async function calculateRouteXFare({
+  stops: rawStops,
   pickup_area,
   dropoff_area,
   pickup_lat,
@@ -1305,6 +1313,7 @@ async function calculateRouteXFare({
   dropoff_lat,
   dropoff_lng,
 }) {
+  const stops = normalizeStops(rawStops);
   const pickupLat = Number(pickup_lat);
   const pickupLng = Number(pickup_lng);
   const dropoffLat = Number(dropoff_lat);
@@ -1327,11 +1336,25 @@ async function calculateRouteXFare({
     dropoffLng >= -180 &&
     dropoffLng <= 180;
 
+  if (stops.length > 0 && !hasCoordinates) {
+    const error = new Error(
+      "Valid GPS coordinates are required for multi-stop rides."
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
   if (hasCoordinates) {
     try {
+      const coordinates = buildRouteCoordinates(
+        { lat: pickupLat, lng: pickupLng },
+        stops,
+        { lat: dropoffLat, lng: dropoffLng }
+      );
+
       const routeUrl =
         `https://router.project-osrm.org/route/v1/driving/` +
-        `${pickupLng},${pickupLat};${dropoffLng},${dropoffLat}?overview=false`;
+        `${coordinates}?overview=false`;
       const routeResponse = await fetch(routeUrl);
       if (routeResponse.ok) {
         const routeData = await routeResponse.json();
@@ -1357,7 +1380,15 @@ async function calculateRouteXFare({
             );
             const outOfTownFee =
               pickupDistanceFromUpington > 20 ||
-              dropoffDistanceFromUpington > 20
+              dropoffDistanceFromUpington > 20 ||
+              stops.some(stop =>
+                routeXDistanceKm(
+                  stop.lat,
+                  stop.lng,
+                  ROUTEX_UPINGTON_CENTRE_LAT,
+                  ROUTEX_UPINGTON_CENTRE_LNG
+                ) > 20
+              )
                 ? 50
                 : 0;
             // Only long out-of-town routes get an additional distance allowance.
@@ -1368,7 +1399,7 @@ async function calculateRouteXFare({
                 ? Math.ceil((8 * (distanceKm - 20)) / 5) * 5
                 : 0;
             const baseFare = standardBaseFare + longOutOfTownAllowance;
-            return applyLouisvaleMinimumFare({
+            let journeyFare = applyLouisvaleMinimumFare({
               pricing_method: "distance",
               distance_km: Number(distanceKm.toFixed(2)),
               base_fare: baseFare,
@@ -1379,6 +1410,21 @@ async function calculateRouteXFare({
               discount: 0,
               fare: baseFare + outOfTownFee,
           }, pickup_area, dropoff_area);
+
+            for (const stop of stops) {
+              const adjusted = applyLouisvaleMinimumFare(
+                journeyFare, stop.area, ""
+              );
+
+              journeyFare = {
+                ...adjusted,
+                louisvale_minimum_applied:
+                  Boolean(journeyFare.louisvale_minimum_applied) ||
+                  Boolean(adjusted.louisvale_minimum_applied)
+              };
+            }
+
+            return journeyFare;
           }
         }
       }
@@ -1522,7 +1568,38 @@ function authenticateLoyaltyBooking(req, res, next) {
   }
 }
 
-app.post("/bookings", authenticateLoyaltyBooking, async (req, res) => {
+function authenticateRouteXMultiStopBooking(req, res, next) {
+  let stops;
+
+  try {
+    stops = normalizeStops(req.body?.stops);
+  } catch (error) {
+    return res.status(error.statusCode || 400).json({
+      error: error.message
+    });
+  }
+
+  req.routexStops = stops;
+
+  if (!stops.length) {
+    return next();
+  }
+
+  return authenticatePackagePassenger(req, res, () => {
+    if (
+      Number(req.authenticatedPassengerId) !==
+      Number(req.body?.passenger_id)
+    ) {
+      return res.status(403).json({
+        error: "Passenger access denied."
+      });
+    }
+
+    return next();
+  });
+}
+
+app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBooking, async (req, res) => {
   try {
     console.log("BOOKINGS ROUTE HIT");
 
@@ -1546,6 +1623,7 @@ app.post("/bookings", authenticateLoyaltyBooking, async (req, res) => {
       promo_code,
     } = req.body;
 
+    const stops = req.routexStops || [];
     const isScheduledRide = ride_type === "scheduled";
 
     if (!passenger_id || !pickup_address || !dropoff_address) {
@@ -1744,7 +1822,10 @@ app.post("/bookings", authenticateLoyaltyBooking, async (req, res) => {
       String(quotePayload.dropoff_area || "") === String(dropoff_area || "") &&
       quotePayload.ride_type === ride_type;
 
-    if (!quoteMatchesRoute) {
+    if (
+      !quoteMatchesRoute ||
+      !sameStops(quotePayload?.stops ?? [], stops)
+    ) {
       return res.status(409).json({
         quote_expired: true,
         error:
@@ -2171,6 +2252,27 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
 
       newBooking = bookingResult.rows[0];
 
+      for (const stop of stops) {
+        await bookingClient.query(`
+          INSERT INTO public.routex_booking_stops (
+            booking_id,
+            stop_order,
+            stop_address,
+            stop_area,
+            latitude,
+            longitude
+          )
+          VALUES ($1, $2, $3, $4, $5, $6)
+        `, [
+          newBooking.id,
+          stop.stop_order,
+          stop.address,
+          stop.area || null,
+          stop.lat,
+          stop.lng
+        ]);
+      }
+
       if (loyaltyRewardId !== null) {
         const reservedReward = await bookingClient.query(`
           UPDATE public.routex_loyalty_rewards
@@ -2552,6 +2654,26 @@ app.get("/passenger-scheduled-bookings/:passengerId", authenticatePackagePasseng
       `
         SELECT
           tb.*,
+COALESCE(
+    (
+        SELECT jsonb_agg(
+            jsonb_build_object(
+                'stop_order', bs.stop_order,
+                'address', bs.stop_address,
+                'area', bs.stop_area,
+                'lat', bs.latitude,
+                'lng', bs.longitude,
+                'arrived_at', bs.arrived_at,
+                'departed_at', bs.departed_at
+            )
+            ORDER BY bs.stop_order
+        )
+        FROM public.routex_booking_stops bs
+        WHERE bs.booking_id = tb.id
+    ),
+    '[]'::jsonb
+) AS intermediate_stops,
+
           EXISTS (
             SELECT 1
             FROM public.routex_loyalty_rewards lr
@@ -2606,6 +2728,26 @@ app.get("/scheduled-rides", authenticateDriver, async (req, res) => {
       `
        SELECT
         tb.*,
+COALESCE(
+    (
+        SELECT jsonb_agg(
+            jsonb_build_object(
+                'stop_order', bs.stop_order,
+                'address', bs.stop_address,
+                'area', bs.stop_area,
+                'lat', bs.latitude,
+                'lng', bs.longitude,
+                'arrived_at', bs.arrived_at,
+                'departed_at', bs.departed_at
+            )
+            ORDER BY bs.stop_order
+        )
+        FROM public.routex_booking_stops bs
+        WHERE bs.booking_id = tb.id
+    ),
+    '[]'::jsonb
+) AS intermediate_stops,
+
         p.full_name AS passenger_name,
         p.phone AS passenger_phone,
         p.profile_image AS passenger_profile_image
@@ -5046,6 +5188,26 @@ app.get("/trip-requests", authenticateDriver, async (req, res) => {
     const result = await pool.query(`
   SELECT
       tb.id,
+COALESCE(
+    (
+        SELECT jsonb_agg(
+            jsonb_build_object(
+                'stop_order', bs.stop_order,
+                'address', bs.stop_address,
+                'area', bs.stop_area,
+                'lat', bs.latitude,
+                'lng', bs.longitude,
+                'arrived_at', bs.arrived_at,
+                'departed_at', bs.departed_at
+            )
+            ORDER BY bs.stop_order
+        )
+        FROM public.routex_booking_stops bs
+        WHERE bs.booking_id = tb.id
+    ),
+    '[]'::jsonb
+) AS intermediate_stops,
+
       tb.passenger_id,
       tb.trip_id,
       tb.fare_amount,
@@ -5184,6 +5346,37 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
       `,
       [bookingId],
     );
+
+    const routeStops = await client.query(`
+      SELECT stop_order, stop_address AS address
+      FROM public.routex_booking_stops
+      WHERE booking_id = $1
+      ORDER BY stop_order
+    `, [bookingId]);
+
+    if (routeStops.rowCount > 0) {
+      const expected = routeStops.rows.map(s => ({
+        stop_order: Number(s.stop_order),
+        address: s.address
+      }));
+
+      const acknowledged = req.body?.acknowledged_stops;
+
+      const matches = Array.isArray(acknowledged) &&
+        acknowledged.length === expected.length &&
+        expected.every((s, i) =>
+          acknowledged[i]?.stop_order === s.stop_order &&
+          acknowledged[i]?.address === s.address
+        );
+
+      if (!matches) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Review and confirm all intermediate stops before accepting. Refresh your RouteX app if necessary.",
+          code: "route_acknowledgement_required"
+        });
+      }
+    }
 
     // Only one driver can claim a waiting booking.
     const result = await client.query(
@@ -5645,6 +5838,157 @@ if (String(driverId) !== req.authenticatedDriverId) {
     });
   }
 });
+app.patch(
+  "/trip-requests/:id/stops/:order/progress",
+  authenticateDriver,
+  async (req, res) => {
+    const bookingId = Number(req.params.id);
+    const order = Number(req.params.order);
+    const action = req.body?.action;
+
+    if (
+      !Number.isSafeInteger(bookingId) ||
+      bookingId <= 0 ||
+      !Number.isInteger(order) ||
+      order < 1 ||
+      order > 3 ||
+      !["arrive", "depart"].includes(action)
+    ) {
+      return res.status(400).json({
+        error: "Invalid stop or action."
+      });
+    }
+
+    let client;
+
+    try {
+      client = await pool.connect();
+      await client.query("BEGIN");
+
+      const booking = await client.query(`
+        SELECT id, trip_status, booking_status
+        FROM public.trip_bookings
+        WHERE id = $1
+          AND assigned_driver_id = $2
+        FOR UPDATE
+      `, [bookingId, req.authenticatedDriverId]);
+
+      if (!booking.rowCount) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({
+          error: "Ride not found."
+        });
+      }
+
+      if (
+        booking.rows[0].trip_status !== "In Progress" ||
+        booking.rows[0].booking_status !== "In Progress"
+      ) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Start the ride before visiting stops."
+        });
+      }
+
+      const result = await client.query(`
+        SELECT *
+        FROM public.routex_booking_stops
+        WHERE booking_id = $1
+        ORDER BY stop_order
+        FOR UPDATE
+      `, [bookingId]);
+
+      const stops = result.rows;
+      const current = stops.find(
+        stop => Number(stop.stop_order) === order
+      );
+
+      if (!current) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({
+          error: "Stop not found."
+        });
+      }
+
+      // Repeated requests must not change recorded timestamps.
+      if (
+        (action === "arrive" && current.arrived_at) ||
+        (action === "depart" && current.departed_at)
+      ) {
+        await client.query("COMMIT");
+        return res.json({
+          success: true,
+          stops
+        });
+      }
+
+      const next = stops.find(stop => !stop.departed_at);
+
+      if (!next || Number(next.stop_order) !== order) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Complete the previous stop first."
+        });
+      }
+
+      if (action === "depart" && !current.arrived_at) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: "Mark your arrival before continuing."
+        });
+      }
+
+      if (action === "arrive") {
+        await client.query(`
+          UPDATE public.routex_booking_stops
+          SET arrived_at = NOW()
+          WHERE id = $1
+            AND arrived_at IS NULL
+        `, [current.id]);
+      } else {
+        await client.query(`
+          UPDATE public.routex_booking_stops
+          SET departed_at = NOW()
+          WHERE id = $1
+            AND arrived_at IS NOT NULL
+            AND departed_at IS NULL
+        `, [current.id]);
+      }
+
+      const updated = await client.query(`
+        SELECT *
+        FROM public.routex_booking_stops
+        WHERE booking_id = $1
+        ORDER BY stop_order
+      `, [bookingId]);
+
+      await client.query("COMMIT");
+
+      return res.json({
+        success: true,
+        stops: updated.rows
+      });
+
+    } catch (error) {
+      if (client) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (_) {}
+      }
+
+      console.error("MULTI-STOP PROGRESS:", error.code);
+
+      return res.status(500).json({
+        error: "Unable to update stop progress."
+      });
+
+    } finally {
+      if (client) client.release();
+    }
+  }
+);
+
+
 app.post("/trip-requests/:id/complete", authenticateDriver, async (req, res) => {
   const client = await pool.connect();
 
@@ -5875,6 +6219,26 @@ app.get("/accepted-trips", authenticateDriver, async (req, res) => {
     const result = await pool.query(`
  SELECT
   tb.*,
+COALESCE(
+    (
+        SELECT jsonb_agg(
+            jsonb_build_object(
+                'stop_order', bs.stop_order,
+                'address', bs.stop_address,
+                'area', bs.stop_area,
+                'lat', bs.latitude,
+                'lng', bs.longitude,
+                'arrived_at', bs.arrived_at,
+                'departed_at', bs.departed_at
+            )
+            ORDER BY bs.stop_order
+        )
+        FROM public.routex_booking_stops bs
+        WHERE bs.booking_id = tb.id
+    ),
+    '[]'::jsonb
+) AS intermediate_stops,
+
   p.full_name,
   p.phone,
   p.full_name AS passenger_name,
@@ -5908,6 +6272,26 @@ app.get("/in-progress-trips", authenticateDriver, async (req, res) => {
     const result = await pool.query(`
   SELECT
   tb.*,
+COALESCE(
+    (
+        SELECT jsonb_agg(
+            jsonb_build_object(
+                'stop_order', bs.stop_order,
+                'address', bs.stop_address,
+                'area', bs.stop_area,
+                'lat', bs.latitude,
+                'lng', bs.longitude,
+                'arrived_at', bs.arrived_at,
+                'departed_at', bs.departed_at
+            )
+            ORDER BY bs.stop_order
+        )
+        FROM public.routex_booking_stops bs
+        WHERE bs.booking_id = tb.id
+    ),
+    '[]'::jsonb
+) AS intermediate_stops,
+
   p.full_name,
   p.phone,
   p.full_name AS passenger_name,
@@ -5966,6 +6350,26 @@ app.get("/completed-trips", authenticateDriver, async (req, res) => {
     const result = await pool.query(`
   SELECT
   tb.*,
+COALESCE(
+    (
+        SELECT jsonb_agg(
+            jsonb_build_object(
+                'stop_order', bs.stop_order,
+                'address', bs.stop_address,
+                'area', bs.stop_area,
+                'lat', bs.latitude,
+                'lng', bs.longitude,
+                'arrived_at', bs.arrived_at,
+                'departed_at', bs.departed_at
+            )
+            ORDER BY bs.stop_order
+        )
+        FROM public.routex_booking_stops bs
+        WHERE bs.booking_id = tb.id
+    ),
+    '[]'::jsonb
+) AS intermediate_stops,
+
   p.full_name,
   p.phone,
   p.full_name AS passenger_name,
@@ -8157,6 +8561,23 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
     try { quote = verifyRouteXFareQuote(fare_quote_token); } catch { return res.status(409).json({ error: 'Fare quote expired. Refresh the suggested price.' }); }
     if (!quote || quote.ride_type !== 'now' || !quote.fare || !Number.isFinite(Number(quote.fare.fare)))
       return res.status(400).json({ error: 'A signed Ride Now quote is required.' });
+    let stops;
+
+    try {
+      stops = normalizeStops(req.body?.stops);
+    } catch (error) {
+      return res.status(error.statusCode || 400).json({
+        error: error.message
+      });
+    }
+
+    if (!sameStops(quote.stops ?? [], stops)) {
+      return res.status(409).json({
+        code: "fare_review_required",
+        error: "Your route has changed. Refresh your fare quote."
+      });
+    }
+
     let offerCapacity = {
       passenger_count: null,
       ride_category: "normal"
@@ -8249,9 +8670,9 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       }
 
       const result = await client.query(`INSERT INTO routex_fare_requests
-        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10,$11,$12) RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category`,
-        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category]);
+        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10,$11,$12,$13::jsonb) RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops`,
+        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops)]);
       await client.query('COMMIT'); return res.status(201).json(result.rows[0]);
     } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   } catch(e) { console.error('REGIONAL FARE CREATE',e); return res.status(500).json({error:'Unable to create fare request.'}); }
@@ -8332,6 +8753,7 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          r.suggested_fare,
          r.passenger_count,
          r.ride_category,
+         r.intermediate_stops,
          r.passenger_offer,
          r.expires_at,
          r.created_at,
@@ -8396,22 +8818,21 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
         let distance_km = null;
 
         try {
-          const coordinates = [
-            request.pickup_lng,
-            request.pickup_lat,
-            request.dropoff_lng,
-            request.dropoff_lat
-          ].map(Number);
-
-          if (coordinates.some(v => !Number.isFinite(v))) {
-            return { ...request, distance_km };
-          }
+          const coordinates = buildRouteCoordinates(
+            {
+              lat: request.pickup_lat,
+              lng: request.pickup_lng
+            },
+            request.intermediate_stops || [],
+            {
+              lat: request.dropoff_lat,
+              lng: request.dropoff_lng
+            }
+          );
 
           const url =
             `https://router.project-osrm.org/route/v1/driving/` +
-            `${coordinates[0]},${coordinates[1]};` +
-            `${coordinates[2]},${coordinates[3]}` +
-            `?overview=false`;
+            `${coordinates}?overview=false`;
 
           const response = await fetch(url, {
             signal: AbortSignal.timeout(5000)
@@ -8446,6 +8867,51 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
     });
   }
 });
+
+async function saveNegotiatedRouteXStops(client, bookingId, request) {
+  const stops = request.intermediate_stops ?? [];
+
+  if (!Array.isArray(stops) || stops.length > 3) {
+    throw new Error("Invalid stored negotiated route.");
+  }
+
+  for (let index = 0; index < stops.length; index++) {
+    const stop = stops[index];
+
+    if (
+      !stop ||
+      stop.stop_order !== index + 1 ||
+      typeof stop.address !== "string" ||
+      !stop.address.trim() ||
+      stop.address.length > 500 ||
+      !Number.isFinite(stop.lat) ||
+      !Number.isFinite(stop.lng) ||
+      Math.abs(stop.lat) > 90 ||
+      Math.abs(stop.lng) > 180
+    ) {
+      throw new Error("Invalid stored negotiated stop.");
+    }
+
+    await client.query(`
+      INSERT INTO public.routex_booking_stops (
+        booking_id,
+        stop_order,
+        stop_address,
+        stop_area,
+        latitude,
+        longitude
+      )
+      VALUES ($1, $2, $3, $4, $5, $6)
+    `, [
+      bookingId,
+      index + 1,
+      stop.address,
+      stop.area || null,
+      stop.lat,
+      stop.lng
+    ]);
+  }
+}
 
 async function applyNegotiatedRideLoyalty(client, booking) {
   if (!isRouteXLoyaltyEnabledFor(booking.passenger_id)) {
@@ -8517,6 +8983,20 @@ async function applyNegotiatedRideLoyalty(client, booking) {
   return updated.rows[0];
 }
 
+function matchesRegionalRouteAcknowledgement(request, acknowledged) {
+  const stops = request.intermediate_stops;
+
+  if (!Array.isArray(stops)) return false;
+  if (stops.length === 0) return true;
+
+  return Array.isArray(acknowledged) &&
+    acknowledged.length === stops.length &&
+    stops.every((stop, i) =>
+      acknowledged[i]?.stop_order === Number(stop.stop_order) &&
+      acknowledged[i]?.address === stop.address
+    );
+}
+
 app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authenticateDriver, async (req,res) => {
   const {response,offered_fare}=req.body;
   if (!['accept','counter','decline'].includes(response)) return res.status(400).json({error:'Invalid response.'});
@@ -8565,6 +9045,16 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Another driver accepted this fare, or the request expired.' });
       }
+      if (!matchesRegionalRouteAcknowledgement(
+        request, req.body?.acknowledged_stops
+      )) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          code: 'route_acknowledgement_required',
+          error: 'Review and confirm all intermediate stops. Refresh your RouteX app if necessary.'
+        });
+      }
+
       const d = driverResult.rows[0];
 
       if (!canDriverAcceptRouteXCapacity(d, request)) {
@@ -8636,6 +9126,12 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
       `, [passengerId, agreedFare, request.pickup_address, request.dropoff_address,
           d.id, request.pickup_lat, request.pickup_lng,
           request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category]);
+      await saveNegotiatedRouteXStops(
+        client,
+        bookingResult.rows[0].id,
+        request
+      );
+
       const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
 
       if (isRouteXLoyaltyEnabledFor(passengerId) || Number(request.expected_loyalty_discount || 0) > 0) {
@@ -8712,6 +9208,17 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
     const request=await client.query(`SELECT * FROM routex_fare_requests WHERE id=$1 AND status='open' AND expires_at>NOW() FOR UPDATE`,[req.params.id]);
     if (!request.rowCount) {await client.query('ROLLBACK');return res.status(409).json({error:'Offer is no longer open.'});}
     const d=driver.rows[0],r=request.rows[0];
+    if (response === 'counter' &&
+        !matchesRegionalRouteAcknowledgement(
+          r, req.body?.acknowledged_stops
+        )) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        code: 'route_acknowledgement_required',
+        error: 'Review and confirm all intermediate stops before submitting your counteroffer.'
+      });
+    }
+
 
     if (!canDriverAcceptRouteXCapacity(d, r)) {
       await client.query('ROLLBACK');
@@ -9085,7 +9592,13 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       RETURNING *
     `, [req.farePassengerId, agreedFare, request.pickup_address, request.dropoff_address,
         driverId, request.pickup_lat, request.pickup_lng, request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category]);
-    const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
+    await saveNegotiatedRouteXStops(
+        client,
+        bookingResult.rows[0].id,
+        request
+      );
+
+      const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
 
     const actualDiscount = Number(booking.discount_amount || 0);
 
@@ -9209,6 +9722,8 @@ app.get("/calculate-fare", async (req, res) => {
     dropoff_lng: req.query.dropoff_lng,
   });
   try {
+    const stops = normalizeStops(req.query.stops);
+
     const xlEnabled = isRouteXXLEnabled();
 
     let rideCapacity = {
@@ -9261,6 +9776,7 @@ app.get("/calculate-fare", async (req, res) => {
     }
 
     const routeFare = await calculateRouteXFare({
+      stops,
       pickup_area: req.query.pickup_area,
       dropoff_area: req.query.dropoff_area,
       pickup_lat: req.query.pickup_lat,
@@ -9359,6 +9875,7 @@ const nightPricing = calculateRouteXNightFare(
     );
 
     const quotePayload = {
+      stops,
       loyalty: loyaltyPreview,
       passenger_count: rideCapacity.passenger_count,
       ride_category: rideCapacity.ride_category,
@@ -9386,6 +9903,8 @@ const nightPricing = calculateRouteXNightFare(
       quote_expires_at: quotePayload.expires_at,
     });
     return res.json({
+      stops,
+      stop_count: stops.length,
       loyalty_discount: loyaltyPreview.discount,
       loyalty_applied: loyaltyPreview.discount > 0,
       passenger_amount: Math.max(
@@ -9454,6 +9973,26 @@ app.get("/passenger-bookings/:id", authenticatePackagePassenger, async (req, res
       `
        SELECT
   tb.*,
+COALESCE(
+    (
+        SELECT jsonb_agg(
+            jsonb_build_object(
+                'stop_order', bs.stop_order,
+                'address', bs.stop_address,
+                'area', bs.stop_area,
+                'lat', bs.latitude,
+                'lng', bs.longitude,
+                'arrived_at', bs.arrived_at,
+                'departed_at', bs.departed_at
+            )
+            ORDER BY bs.stop_order
+        )
+        FROM public.routex_booking_stops bs
+        WHERE bs.booking_id = tb.id
+    ),
+    '[]'::jsonb
+) AS intermediate_stops,
+
   EXISTS (
     SELECT 1
     FROM public.routex_loyalty_rewards lr

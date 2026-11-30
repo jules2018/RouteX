@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import LocationPicker from "../components/LocationPicker";
 import { PassengerRegionalOffers } from "../components/RegionalFareOffers";
 import RouteXPassengerCapacity from "../components/RouteXPassengerCapacity";
+import RouteXStopSelector, { type RouteXStop } from "../components/RouteXStopSelector";
 
 type RideType = "now" | "scheduled";
 
@@ -118,6 +119,17 @@ export default function BookingTestPage() {
   const [showDestinationMap, setShowDestinationMap] = useState(false);
 
   const [fare, setFare] = useState("");
+  const [intermediateStops, setIntermediateStops] = useState<RouteXStop[]>([]);
+  const multiStopEnabled =
+    process.env.NEXT_PUBLIC_ROUTEX_MULTI_STOP_ENABLED === "true";
+
+  const updateIntermediateStops = (stops: RouteXStop[]) => {
+    setFareQuoteToken("");
+    setFare("");
+    setDistanceKm(null);
+    setLoyaltyDiscount(0);
+    setIntermediateStops(stops);
+  };
   const [passengerCount, setPassengerCount] = useState(1);
   const xlEnabled =
     process.env.NEXT_PUBLIC_ROUTEX_XL_ENABLED === "true";
@@ -251,6 +263,10 @@ export default function BookingTestPage() {
 if (xlEnabled) {
           params.set("passenger_count", String(passengerCount));
         }
+        if (multiStopEnabled && intermediateStops.length) {
+          params.set("stops", JSON.stringify(intermediateStops));
+        }
+
 // Send scheduled pickup date and time for accurate fare pricing.
 if (rideType === "scheduled") {
   params.set("travel_date", travelDate);
@@ -278,6 +294,27 @@ if (rideType === "scheduled") {
           )
         ) {
           throw new Error("Passenger capacity quote mismatch");
+        }
+
+                if (multiStopEnabled && intermediateStops.length) {
+          const quotedStops = data.stops;
+
+          if (
+            !Array.isArray(quotedStops) ||
+            quotedStops.length !== intermediateStops.length ||
+            !intermediateStops.every((stop, index) => {
+              const quoted = quotedStops[index];
+
+              return quoted &&
+                Number(quoted.stop_order) === index + 1 &&
+                quoted.address === stop.address.trim() &&
+                String(quoted.area || "") === stop.area.trim() &&
+                Number(quoted.lat) === stop.lat &&
+                Number(quoted.lng) === stop.lng;
+            })
+          ) {
+            throw new Error("Multi-stop route quote mismatch");
+          }
         }
 
         const numericFare = Number(data.fare);
@@ -378,6 +415,8 @@ if (rideType === "scheduled") {
     fareRetryKey,
     passengerCount,
     xlEnabled,
+    intermediateStops,
+    multiStopEnabled,
   ]);
 
   const searchPickupAddress = async (query: string) => {
@@ -1064,6 +1103,16 @@ if (rideType === "scheduled") {
   };
 
   const handleBooking = async () => {
+    if (!canBook) return;
+
+    if (intermediateStops.length && !passenger?.token) {
+      showAppPopup(
+        "Sign in required",
+        "Please sign in again before requesting your ride.",
+        "error"
+      );
+      return;
+    }
     if (!passenger?.id) {
       showAppPopup(
         "Sign in required",
@@ -1149,6 +1198,9 @@ if (rideType === "scheduled") {
           fare_amount: numericFare,
 
           fare_quote_token: fareQuoteToken,
+          ...(multiStopEnabled && intermediateStops.length
+            ? { stops: intermediateStops }
+            : {}),
           ...(xlEnabled ? { passenger_count: passengerCount } : {}),
 
           promo_code: promoCode.trim(),
@@ -1331,6 +1383,16 @@ if (rideType === "scheduled") {
               </button>
 
               <div className="ml-16 h-px bg-black/[0.08] dark:bg-white/[0.10]" />
+
+              {multiStopEnabled && (
+                <RouteXStopSelector
+                  stops={intermediateStops}
+                  onChange={updateIntermediateStops}
+                  apiUrl={API_URL}
+                  token={passenger?.token}
+                  disabled={loading || requestState !== "idle"}
+                />
+              )}
 
               <button
                 type="button"
@@ -1859,6 +1921,7 @@ if (rideType === "scheduled") {
             {process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true" && rideType === "now" && (
               <section className="mt-3 rounded-[22px] border border-white/80 bg-[#e9edf4] p-2 shadow-[6px_6px_15px_#c7cbd4,-6px_-6px_15px_#ffffff] dark:border-[#424b59] dark:bg-[#292e37] dark:shadow-none">
                 <PassengerRegionalOffers
+  stops={multiStopEnabled ? intermediateStops : undefined}
   passengerCount={xlEnabled ? passengerCount : undefined}
   suggestedFare={Number(fare) || 0}
   loyaltyDiscount={loyaltyDiscount}
