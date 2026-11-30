@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { API_URL } from "../lib/api";
+import RouteXChat from "../components/RouteXChat";
 
 const DriverMap = dynamic(() => import("./DriverMap"), {
   ssr: false,
@@ -1485,6 +1486,13 @@ export default function PassengerPortalPage() {
                       </span>
                     </button>
                   )}
+
+                <RouteXChat
+                  bookingId={activeTrip.id}
+                  role="passenger"
+                  apiUrl={API_URL}
+                  token={passenger?.token || ""}
+                />
 
                 {activeTrip.driver_phone && (
                   <a

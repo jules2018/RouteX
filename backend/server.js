@@ -8117,6 +8117,14 @@ app.post("/driver/package-deliveries/:id/complete", authenticateDriver, async (r
 
 
 // ===== RouteX negotiated regional fares (feature gated; no booking confirmation yet) =====
+// RouteX secure passenger-driver messaging.
+require("./routexChat")(
+  app,
+  pool,
+  authenticatePackagePassenger,
+  authenticateDriver
+);
+
 function authenticateFarePassenger(req, res, next) {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   try {

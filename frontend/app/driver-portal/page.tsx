@@ -8,6 +8,7 @@ import RouteXCapacityLabel from "../components/RouteXCapacityLabel";
 import LogoutButton from "../components/LogoutButton";
 import { showNotification } from "../lib/notifications";
 import { API_URL } from "../lib/api";
+import RouteXChat from "../components/RouteXChat";
 import { isValidSessionToken } from "../lib/session";
 
 
@@ -1294,7 +1295,15 @@ const response = await fetch(
                                 ride.passenger_name ||
                                 "Passenger"}
                             </p>
-                            {(ride.passenger_phone || ride.phone) && (
+                            <div className="mt-2">
+                          <RouteXChat
+                            bookingId={ride.id}
+                            role="driver"
+                            apiUrl={API_URL}
+                            token={typeof window !== "undefined" ? localStorage.getItem("driverToken") || "" : ""}
+                          />
+                        </div>
+{(ride.passenger_phone || ride.phone) && (
                               <p className="mt-0.5 text-[9px] font-bold text-[#8b8e95] dark:text-[#a9acb6]">
                                 {ride.passenger_phone || ride.phone}
                               </p>
@@ -1503,7 +1512,15 @@ const response = await fetch(
                                   ride.full_name ||
                                   "Passenger"}
                               </p>
-                              {ride.passenger_phone && (
+                              <div className="mt-2">
+                          <RouteXChat
+                            bookingId={ride.id}
+                            role="driver"
+                            apiUrl={API_URL}
+                            token={typeof window !== "undefined" ? localStorage.getItem("driverToken") || "" : ""}
+                          />
+                        </div>
+{ride.passenger_phone && (
                                 <div className="mt-1 flex items-center gap-2">
                                   <p className="text-[9px] font-bold text-[#8b8e95] dark:text-[#a9acb6]">
                                     {ride.passenger_phone}
@@ -1743,7 +1760,15 @@ const response = await fetch(
                               ride.passenger_name ||
                               "Passenger"}
                           </p>
-                          {(ride.passenger_phone || ride.phone) && (
+                          <div className="mt-2">
+                          <RouteXChat
+                            bookingId={ride.id}
+                            role="driver"
+                            apiUrl={API_URL}
+                            token={typeof window !== "undefined" ? localStorage.getItem("driverToken") || "" : ""}
+                          />
+                        </div>
+{(ride.passenger_phone || ride.phone) && (
                             <p className="mt-0.5 text-[9px] font-bold text-[#8b8e95] dark:text-[#a9acb6]">
                               {ride.passenger_phone || ride.phone}
                             </p>
