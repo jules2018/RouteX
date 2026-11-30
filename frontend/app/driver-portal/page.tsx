@@ -1239,7 +1239,7 @@ const response = await fetch(
                     >
                       <PassengerInfo ride={ride} />
 
-                      <div className="mt-4 grid grid-cols-[1fr_auto_auto] items-center gap-3">
+                      <div className="mt-4 grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
                         <div>
                           <p className="text-[8px] font-extrabold uppercase tracking-[0.11em] text-[#92959b] dark:text-[#a9acb6]">
                             Pickup
@@ -1258,10 +1258,10 @@ const response = await fetch(
                           </p>
                         </div>
 
-                        <div className="mt-4 flex items-start justify-between gap-4">
+                        <div className="col-span-2 flex min-w-0 flex-wrap items-start justify-between gap-2">
                           <p className="text-[10px] font-semibold">Scheduled ride</p>
 
-                          <div className="text-right">
+                          <div className="min-w-0 max-w-full text-right">
                             <p className="text-[7px] font-extrabold uppercase tracking-[0.1em] text-[#92959b] dark:text-[#a9acb6]">
                               Full fare
                             </p>
@@ -1293,14 +1293,14 @@ const response = await fetch(
                       <div className="mt-3 rounded-[16px] bg-[#e9edf5] dark:bg-[#242b39] px-3.5 py-3 shadow-[inset_2px_2px_5px_#c7c9ce,inset_-2px_-2px_5px_#ffffff] dark:shadow-[inset_3px_3px_8px_#101116,inset_-3px_-3px_8px_#30333d]">
                         <div className="flex items-center gap-2.5">
                           <span className="h-[10px] w-[10px] shrink-0 rounded-full border-[3px] border-[#17191f] dark:border-[#f0f1f5]" />
-                          <p className="min-w-0 flex-1 truncate text-[10px] font-semibold">
+                          <p className="min-w-0 flex-1 break-words text-[10px] font-semibold">
                             {ride.pickup_address}
                           </p>
                         </div>
                         <div className="ml-[4px] my-1 h-3 border-l border-dashed border-[#b6b9bf] dark:border-[#50545f]" />
                         <div className="flex items-center gap-2.5">
                           <span className="h-[10px] w-[10px] shrink-0 rounded-[3px] bg-[#ff6846]" />
-                          <p className="min-w-0 flex-1 truncate text-[10px] font-semibold">
+                          <p className="min-w-0 flex-1 break-words text-[10px] font-semibold">
                             {ride.dropoff_address}
                           </p>
                         </div>
