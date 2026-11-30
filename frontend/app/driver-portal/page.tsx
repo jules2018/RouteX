@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import AuthGuard from "../components/AuthGuard";
 import { DriverRegionalOffers } from "../components/RegionalFareOffers";
+import RouteXCapacityLabel from "../components/RouteXCapacityLabel";
 import LogoutButton from "../components/LogoutButton";
 import { showNotification } from "../lib/notifications";
 import { API_URL } from "../lib/api";
@@ -1148,6 +1149,7 @@ const response = await fetch(
                             <p className="mt-0.5 text-[17px] font-semibold">
                               R{Number(ride.fare_amount || 0).toFixed(0)}
                             </p>
+                            <RouteXCapacityLabel ride={ride} />
 
                             {Number(ride.discount_amount || 0) > 0 && (
                               <div className="mt-1">
@@ -1319,6 +1321,7 @@ const response = await fetch(
                           <p className="mt-0.5 text-[17px] font-semibold">
                             R{Number(ride.fare_amount || 0).toFixed(0)}
                           </p>
+                            <RouteXCapacityLabel ride={ride} />
 
                           {Number(ride.discount_amount || 0) > 0 && (
                             <div className="mt-1">
@@ -1545,6 +1548,7 @@ const response = await fetch(
                             <p className="mt-0.5 text-[17px] font-semibold">
                               R{Number(ride.fare_amount || 0).toFixed(0)}
                             </p>
+                            <RouteXCapacityLabel ride={ride} />
 
                             {Number(ride.discount_amount || 0) > 0 && (
                               <div className="mt-1">
@@ -1766,6 +1770,7 @@ const response = await fetch(
                         <p className="mt-0.5 text-[17px] font-semibold">
                           R{Number(ride.fare_amount || 0).toFixed(0)}
                         </p>
+                            <RouteXCapacityLabel ride={ride} />
 
                         {Number(ride.discount_amount || 0) > 0 && (
                           <div className="mt-1">
@@ -1870,6 +1875,7 @@ const response = await fetch(
                           <p className="mt-0.5 text-[17px] font-semibold">
                             R{Number(ride.fare_amount || 0).toFixed(0)}
                           </p>
+                            <RouteXCapacityLabel ride={ride} />
 
                           {Number(ride.discount_amount || 0) > 0 && (
                             <div className="mt-1">

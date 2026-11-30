@@ -963,6 +963,73 @@ app.post(
 // is the same fare verified when the booking is submitted.
 const ROUTEX_FARE_QUOTE_TTL_MS = 10 * 60 * 1000;
 
+// RouteX XL - passenger capacity and pricing
+function isRouteXXLEnabled() {
+  return process.env.ROUTEX_XL_ENABLED === "true";
+}
+
+function getRouteXRideCategory(value) {
+  const validType =
+    typeof value === "number" ||
+    (typeof value === "string" && /^[1-6]$/.test(value));
+
+  const count = Number(value);
+
+  if (!validType || !Number.isInteger(count) || count < 1 || count > 6) {
+    const error = new Error(
+      "Select between 1 and 6 passengers."
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return {
+    passenger_count: count,
+    ride_category: count >= 5 ? "xl" : "normal"
+  };
+}
+
+function calculateRouteXXLFare(normalFare, category) {
+  const fare = Number(normalFare);
+
+  if (!Number.isFinite(fare) || fare <= 0) {
+    throw new Error("Invalid RouteX fare.");
+  }
+
+  if (category === "normal") return fare;
+
+  if (category !== "xl") {
+    throw new Error("Invalid ride category.");
+  }
+
+  return Math.ceil(fare * 130 / 500) * 5;
+}
+
+function canDriverAcceptRouteXCapacity(driver, ride) {
+  const count = Number(ride.passenger_count);
+  const capacity = Number(driver.passenger_capacity);
+
+  // Preserve historical bookings without a passenger count.
+  if (ride.passenger_count == null) {
+    return ride.ride_category === "normal";
+  }
+
+  if (!Number.isInteger(count) || count < 1 || count > 6) {
+    return false;
+  }
+
+  if (!Number.isInteger(capacity) || capacity < count) {
+    return false;
+  }
+
+  if (count >= 5) {
+    return ride.ride_category === "xl" &&
+      driver.xl_approved === true;
+  }
+
+  return ride.ride_category === "normal";
+}
+
 function routeXFareQuoteSecret() {
   const secret =
     process.env.ROUTEX_FARE_QUOTE_SECRET ||
@@ -1698,6 +1765,46 @@ app.post("/bookings", authenticateLoyaltyBooking, async (req, res) => {
       }
     }
 
+    const xlEnabled = isRouteXXLEnabled();
+
+    let bookingCapacity = {
+      passenger_count: null,
+      ride_category: "normal"
+    };
+
+    if (xlEnabled || req.body.passenger_count !== undefined) {
+      try {
+        const requested = getRouteXRideCategory(
+          req.body.passenger_count
+        );
+
+        if (!xlEnabled && requested.ride_category === "xl") {
+          return res.status(503).json({
+            error: "RouteX XL is not available yet."
+          });
+        }
+
+        if (xlEnabled) bookingCapacity = requested;
+
+      } catch (capacityError) {
+        return res.status(400).json({
+          error: capacityError.message
+        });
+      }
+    }
+
+    if (
+      (quotePayload.passenger_count ?? null) !==
+        bookingCapacity.passenger_count ||
+      (quotePayload.ride_category ?? "normal") !==
+        bookingCapacity.ride_category
+    ) {
+      return res.status(409).json({
+        quote_expired: true,
+        error: "Passenger count has changed. Refresh your fare quote."
+      });
+    }
+
     verifiedFare = quotePayload.fare;
     const quotedFare = Number(fare_amount);
     const baseFare = Number(verifiedFare.fare);
@@ -1952,6 +2059,61 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
         }
       }
 
+      if (!isScheduledRide && bookingCapacity.passenger_count !== null) {
+        const capacityAvailability = await bookingClient.query(`
+          SELECT d.id
+          FROM public.drivers d
+          WHERE d.status = 'Available'
+            AND d.is_online = true
+            AND d.last_online_at > NOW() - INTERVAL '30 minutes'
+            AND d.current_lat IS NOT NULL
+            AND d.current_lng IS NOT NULL
+            AND d.passenger_capacity >= $1::integer
+            AND ($2::text = 'normal' OR d.xl_approved = true)
+            AND NOT EXISTS (
+              SELECT 1 FROM public.trip_bookings tb
+              WHERE tb.assigned_driver_id = d.id
+                AND tb.trip_status IN ('Accepted', 'In Progress')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM public.package_deliveries pd
+              WHERE pd.driver_id = d.id
+                AND pd.status IN ('accepted', 'collected', 'in_transit')
+            )
+            AND (
+              6371 * ACOS(
+                LEAST(1, GREATEST(-1,
+                  COS(RADIANS($3::double precision)) *
+                  COS(RADIANS(d.current_lat)) *
+                  COS(
+                    RADIANS(d.current_lng) -
+                    RADIANS($4::double precision)
+                  ) +
+                  SIN(RADIANS($3::double precision)) *
+                  SIN(RADIANS(d.current_lat))
+                ))
+              )
+            ) <= 30
+          LIMIT 1
+        `, [
+          bookingCapacity.passenger_count,
+          bookingCapacity.ride_category,
+          pickupLat,
+          pickupLng
+        ]);
+
+        if (!capacityAvailability.rowCount) {
+          await bookingClient.query("ROLLBACK");
+
+          return res.status(409).json({
+            code: "no_suitable_driver",
+            error: bookingCapacity.ride_category === "xl"
+              ? "No RouteX XL drivers are currently available. Please try again later or schedule your ride."
+              : "No suitable RouteX drivers are currently available."
+          });
+        }
+      }
+
       const bookingResult = await bookingClient.query(
         `
       INSERT INTO trip_bookings
@@ -1973,11 +2135,13 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
         expires_at,
         ride_type,
         scheduled_pickup_at,
-        matching_opens_at
+        matching_opens_at,
+        passenger_count,
+        ride_category
       )
       VALUES (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
-        $15,$16,$17,$18
+        $15,$16,$17,$18,$19,$20
       )
       RETURNING *
     `,
@@ -2000,6 +2164,8 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           isScheduledRide ? "scheduled" : "now",
           isScheduledRide ? scheduledPickupAt : null,
           isScheduledRide ? matchingOpensAt : null,
+          bookingCapacity.passenger_count,
+          bookingCapacity.ride_category,
         ],
       );
 
@@ -2081,7 +2247,18 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
   WHERE status = 'Available'
     AND is_online = true
     AND phone IS NOT NULL
+    AND (
+      $1::integer IS NULL
+      OR (
+        passenger_capacity >= $1::integer
+        AND ($2::text = 'normal' OR xl_approved = true)
+      )
+    )
   `,
+          [
+            bookingCapacity.passenger_count,
+            bookingCapacity.ride_category
+          ],
         );
         console.log(`FOUND ${nearbyDrivers.rows.length} NEARBY DRIVERS`);
 
@@ -2437,6 +2614,27 @@ app.get("/scheduled-rides", authenticateDriver, async (req, res) => {
           ON p.id = tb.passenger_id
         WHERE tb.ride_type = 'scheduled'
           AND tb.assigned_driver_id IS NULL
+          AND EXISTS (
+            SELECT 1 FROM drivers capacity_driver
+            WHERE capacity_driver.id = $1
+              AND (
+                (
+                  tb.passenger_count IS NULL
+                  AND tb.ride_category = 'normal'
+                )
+                OR (
+                  capacity_driver.passenger_capacity >= tb.passenger_count
+                  AND (
+                    (tb.ride_category = 'normal'
+                      AND tb.passenger_count BETWEEN 1 AND 4)
+                    OR
+                    (tb.ride_category = 'xl'
+                      AND tb.passenger_count BETWEEN 5 AND 6
+                      AND capacity_driver.xl_approved = true)
+                  )
+                )
+              )
+          )
           AND NOT EXISTS (
               SELECT 1
               FROM public.routex_ride_cancellations rc
@@ -4851,6 +5049,8 @@ app.get("/trip-requests", authenticateDriver, async (req, res) => {
       tb.passenger_id,
       tb.trip_id,
       tb.fare_amount,
+      tb.passenger_count,
+      tb.ride_category,
       tb.discount_amount,
       tb.passenger_amount,
       tb.promo_code,
@@ -4884,6 +5084,23 @@ AND EXISTS (
     WHERE eligible_driver.id = $1
       AND eligible_driver.status = 'Available'
       AND eligible_driver.is_online = true
+      AND (
+        (
+          tb.passenger_count IS NULL
+          AND tb.ride_category = 'normal'
+        )
+        OR (
+          eligible_driver.passenger_capacity >= tb.passenger_count
+          AND (
+            (tb.ride_category = 'normal'
+              AND tb.passenger_count BETWEEN 1 AND 4)
+            OR
+            (tb.ride_category = 'xl'
+              AND tb.passenger_count BETWEEN 5 AND 6
+              AND eligible_driver.xl_approved = true)
+          )
+        )
+      )
       AND eligible_driver.last_online_at > NOW() - INTERVAL '30 minutes'
 )
 AND (tb.expires_at IS NULL OR tb.expires_at > NOW())
@@ -4978,6 +5195,28 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
       WHERE id = $1
         AND booking_status = 'Waiting'
         AND assigned_driver_id IS NULL
+        AND EXISTS (
+          SELECT 1 FROM drivers capacity_driver
+          WHERE capacity_driver.id = $2
+            AND (
+              (
+                trip_bookings.passenger_count IS NULL
+                AND trip_bookings.ride_category = 'normal'
+              )
+              OR (
+                capacity_driver.passenger_capacity >=
+                  trip_bookings.passenger_count
+                AND (
+                  (trip_bookings.ride_category = 'normal'
+                    AND trip_bookings.passenger_count BETWEEN 1 AND 4)
+                  OR
+                  (trip_bookings.ride_category = 'xl'
+                    AND trip_bookings.passenger_count BETWEEN 5 AND 6
+                    AND capacity_driver.xl_approved = true)
+                )
+              )
+            )
+        )
         AND NOT EXISTS (
             SELECT 1 FROM public.routex_ride_cancellations rc
             WHERE rc.booking_id = trip_bookings.id
@@ -5790,6 +6029,32 @@ app.get("/available-drivers", async (req, res) => {
   try {
     const { pickup_lat, pickup_lng } = req.query;
 
+    let requestedCapacity = {
+      passenger_count: null,
+      ride_category: "normal"
+    };
+
+    if (req.query.passenger_count !== undefined) {
+      try {
+        const requested = getRouteXRideCategory(
+          req.query.passenger_count
+        );
+
+        if (!isRouteXXLEnabled() && requested.ride_category === "xl") {
+          return res.status(503).json({
+            error: "RouteX XL is not available yet."
+          });
+        }
+
+        if (isRouteXXLEnabled()) requestedCapacity = requested;
+
+      } catch (error) {
+        return res.status(400).json({
+          error: error.message
+        });
+      }
+    }
+
     if (!pickup_lat || !pickup_lng) {
       return res.status(400).json({
         error: "Pickup location is required",
@@ -5830,7 +6095,30 @@ app.get("/available-drivers", async (req, res) => {
       FROM drivers
   WHERE status = 'Available'
   AND is_online = true
-  AND current_lat IS NOT NULL
+   AND (
+     $3::integer IS NULL
+     OR (
+       passenger_capacity >= $3::integer
+       AND ($4::text = 'normal' OR xl_approved = true)
+     )
+   )
+  AND (
+     $3::integer IS NULL
+     OR (
+       last_online_at > NOW() - INTERVAL '30 minutes'
+       AND NOT EXISTS (
+         SELECT 1 FROM public.trip_bookings tb
+         WHERE tb.assigned_driver_id = drivers.id
+           AND tb.trip_status IN ('Accepted', 'In Progress')
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM public.package_deliveries pd
+         WHERE pd.driver_id = drivers.id
+           AND pd.status IN ('accepted', 'collected', 'in_transit')
+       )
+     )
+   )
+   AND current_lat IS NOT NULL
   AND current_lng IS NOT NULL
   AND (
     6371 * ACOS(
@@ -5852,7 +6140,12 @@ app.get("/available-drivers", async (req, res) => {
   ) <= 30
 ORDER BY distance_km ASC
       `,
-      [Number(pickup_lat), Number(pickup_lng)],
+      [
+        Number(pickup_lat),
+        Number(pickup_lng),
+        requestedCapacity.passenger_count,
+        requestedCapacity.ride_category
+      ],
     );
 
     res.json(result.rows);
@@ -7856,6 +8149,56 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
     try { quote = verifyRouteXFareQuote(fare_quote_token); } catch { return res.status(409).json({ error: 'Fare quote expired. Refresh the suggested price.' }); }
     if (!quote || quote.ride_type !== 'now' || !quote.fare || !Number.isFinite(Number(quote.fare.fare)))
       return res.status(400).json({ error: 'A signed Ride Now quote is required.' });
+    let offerCapacity = {
+      passenger_count: null,
+      ride_category: "normal"
+    };
+
+    if (isRouteXXLEnabled()) {
+      try {
+        offerCapacity = getRouteXRideCategory(
+          quote.passenger_count
+        );
+      } catch (error) {
+        return res.status(409).json({
+          error: "Refresh your fare quote and passenger count."
+        });
+      }
+    }
+
+    if (
+      (quote.passenger_count ?? null) !==
+        offerCapacity.passenger_count ||
+      (quote.ride_category ?? "normal") !==
+        offerCapacity.ride_category
+    ) {
+      return res.status(409).json({
+        error: "Passenger capacity or ride category has changed. Refresh your quote."
+      });
+    }
+
+    if (req.body.passenger_count !== undefined) {
+      try {
+        const requested = getRouteXRideCategory(
+          req.body.passenger_count
+        );
+
+        if (
+          requested.ride_category !== offerCapacity.ride_category ||
+          (isRouteXXLEnabled() &&
+            requested.passenger_count !== offerCapacity.passenger_count)
+        ) {
+          return res.status(409).json({
+            error: "Passenger count has changed. Refresh your quote."
+          });
+        }
+      } catch (error) {
+        return res.status(400).json({
+          error: error.message
+        });
+      }
+    }
+
     const coords = ['pickup_lat','pickup_lng','dropoff_lat','dropoff_lng'].map(k => Number(quote[k]));
     if (coords.some(n => !Number.isFinite(n)) || Math.abs(coords[0]) > 90 || Math.abs(coords[2]) > 90 || Math.abs(coords[1]) > 180 || Math.abs(coords[3]) > 180)
       return res.status(400).json({ error: 'Invalid route coordinates.' });
@@ -7898,9 +8241,9 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       }
 
       const result = await client.query(`INSERT INTO routex_fare_requests
-        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10) RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount`,
-        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount]);
+        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10,$11,$12) RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category`,
+        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category]);
       await client.query('COMMIT'); return res.status(201).json(result.rows[0]);
     } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   } catch(e) { console.error('REGIONAL FARE CREATE',e); return res.status(500).json({error:'Unable to create fare request.'}); }
@@ -7979,6 +8322,8 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          r.dropoff_lat,
          r.dropoff_lng,
          r.suggested_fare,
+         r.passenger_count,
+         r.ride_category,
          r.passenger_offer,
          r.expires_at,
          r.created_at,
@@ -7991,6 +8336,27 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          AND o.driver_id = $3
        WHERE r.status = 'open'
          AND r.expires_at > NOW()
+         AND EXISTS (
+           SELECT 1 FROM public.drivers capacity_driver
+           WHERE capacity_driver.id = $3
+             AND (
+               (
+                 r.passenger_count IS NULL
+                 AND r.ride_category = 'normal'
+               )
+               OR (
+                 capacity_driver.passenger_capacity >= r.passenger_count
+                 AND (
+                   (r.ride_category = 'normal'
+                     AND r.passenger_count BETWEEN 1 AND 4)
+                   OR
+                   (r.ride_category = 'xl'
+                     AND r.passenger_count BETWEEN 5 AND 6
+                     AND capacity_driver.xl_approved = true)
+                 )
+               )
+             )
+         )
 
          -- Hide requests declined by this driver
          AND (
@@ -8171,7 +8537,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
       const passengerId = preliminary.rows[0].passenger_id;
       await client.query('SELECT pg_advisory_xact_lock($1)', [Number(passengerId)]);
       const driverResult = await client.query(`
-        SELECT id, current_lat, current_lng FROM drivers
+        SELECT id, current_lat, current_lng, passenger_capacity, xl_approved FROM drivers
         WHERE id = $1 AND status = 'Available' AND is_online = true
           AND current_lat IS NOT NULL AND current_lng IS NOT NULL
           AND last_online_at > NOW() - INTERVAL '2 minutes'
@@ -8192,6 +8558,13 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         return res.status(409).json({ error: 'Another driver accepted this fare, or the request expired.' });
       }
       const d = driverResult.rows[0];
+
+      if (!canDriverAcceptRouteXCapacity(d, request)) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({
+          error: 'Your vehicle is not approved for this passenger capacity.'
+        });
+      }
       const distanceResult = await client.query(`
         SELECT (6371 * ACOS(LEAST(1, GREATEST(-1,
           COS(RADIANS($1)) * COS(RADIANS($2)) *
@@ -8248,13 +8621,13 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
            pickup_address, dropoff_address, travel_date,
            booking_status, trip_status, assigned_driver_id,
            pickup_lat, pickup_lng, destination_lat, destination_lng,
-           ride_type, accepted_at)
+           ride_type, accepted_at, passenger_count, ride_category)
         VALUES ($1,$2,0,$2,$3,$4,(NOW() AT TIME ZONE 'Africa/Johannesburg')::date,
-                'Accepted','Accepted',$5,$6,$7,$8,$9,'now',NOW())
+                'Accepted','Accepted',$5,$6,$7,$8,$9,'now',NOW(),$10,$11)
         RETURNING *
       `, [passengerId, agreedFare, request.pickup_address, request.dropoff_address,
           d.id, request.pickup_lat, request.pickup_lng,
-          request.dropoff_lat, request.dropoff_lng]);
+          request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category]);
       const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
 
       if (isRouteXLoyaltyEnabledFor(passengerId) || Number(request.expected_loyalty_discount || 0) > 0) {
@@ -8326,11 +8699,18 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
   const client=await pool.connect();
   try {
     await client.query('BEGIN');
-    const driver=await client.query(`SELECT id,current_lat,current_lng FROM drivers WHERE id=$1 AND status='Available' AND is_online=true AND current_lat IS NOT NULL AND current_lng IS NOT NULL AND (last_online_at IS NULL OR last_online_at > NOW()-INTERVAL '2 minutes') FOR UPDATE`,[req.authenticatedDriverId]);
+    const driver=await client.query(`SELECT id,current_lat,current_lng,passenger_capacity,xl_approved FROM drivers WHERE id=$1 AND status='Available' AND is_online=true AND current_lat IS NOT NULL AND current_lng IS NOT NULL AND (last_online_at IS NULL OR last_online_at > NOW()-INTERVAL '2 minutes') FOR UPDATE`,[req.authenticatedDriverId]);
     if (!driver.rowCount) {await client.query('ROLLBACK');return res.status(409).json({error:'Go online and set Available first.'});}
     const request=await client.query(`SELECT * FROM routex_fare_requests WHERE id=$1 AND status='open' AND expires_at>NOW() FOR UPDATE`,[req.params.id]);
     if (!request.rowCount) {await client.query('ROLLBACK');return res.status(409).json({error:'Offer is no longer open.'});}
     const d=driver.rows[0],r=request.rows[0];
+
+    if (!canDriverAcceptRouteXCapacity(d, r)) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        error: 'Your vehicle is not approved for this passenger capacity.'
+      });
+    }
     const nearby=await client.query(`SELECT (6371*ACOS(LEAST(1,GREATEST(-1,COS(RADIANS($1))*COS(RADIANS($2))*COS(RADIANS($3)-RADIANS($4))+SIN(RADIANS($1))*SIN(RADIANS($2)))))) AS km`,[d.current_lat,r.pickup_lat,d.current_lng,r.pickup_lng]);
     if (Number(nearby.rows[0].km)>30) {await client.query('ROLLBACK');return res.status(403).json({error:'Pickup is outside your 30 km service radius.'});}
     const finalFare=response==='accept'?Number(r.passenger_offer):response==='counter'?fare:20;
@@ -8627,7 +9007,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
     }
     const driverId = preliminary.rows[0].driver_id;
     const driver = await client.query(`
-      SELECT id FROM drivers WHERE id = $1 AND status = 'Available' AND is_online = true
+      SELECT id, passenger_capacity, xl_approved FROM drivers WHERE id = $1 AND status = 'Available' AND is_online = true
         AND last_online_at > NOW() - INTERVAL '2 minutes' FOR UPDATE
     `, [driverId]);
     if (!driver.rowCount) {
@@ -8642,6 +9022,13 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This fare request is closed or expired.' });
     }
+    if (!canDriverAcceptRouteXCapacity(driver.rows[0], request)) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'This vehicle no longer meets your passenger capacity requirements.'
+      });
+    }
+
     const offerResult = await client.query(`
       SELECT * FROM routex_driver_offers
       WHERE id = $1 AND request_id = $2 AND driver_id = $3 AND status = 'active'
@@ -8684,12 +9071,12 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
          pickup_address, dropoff_address, travel_date,
          booking_status, trip_status, assigned_driver_id,
          pickup_lat, pickup_lng, destination_lat, destination_lng,
-         ride_type, accepted_at)
+         ride_type, accepted_at, passenger_count, ride_category)
       VALUES ($1,$2,0,$2,$3,$4,(NOW() AT TIME ZONE 'Africa/Johannesburg')::date,
-              'Accepted','Accepted',$5,$6,$7,$8,$9,'now',NOW())
+              'Accepted','Accepted',$5,$6,$7,$8,$9,'now',NOW(),$10,$11)
       RETURNING *
     `, [req.farePassengerId, agreedFare, request.pickup_address, request.dropoff_address,
-        driverId, request.pickup_lat, request.pickup_lng, request.dropoff_lat, request.dropoff_lng]);
+        driverId, request.pickup_lat, request.pickup_lng, request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category]);
     const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
 
     const actualDiscount = Number(booking.discount_amount || 0);
@@ -8814,6 +9201,33 @@ app.get("/calculate-fare", async (req, res) => {
     dropoff_lng: req.query.dropoff_lng,
   });
   try {
+    const xlEnabled = isRouteXXLEnabled();
+
+    let rideCapacity = {
+      passenger_count: null,
+      ride_category: "normal"
+    };
+
+    try {
+      if (xlEnabled || req.query.passenger_count !== undefined) {
+        const requested = getRouteXRideCategory(
+          req.query.passenger_count
+        );
+
+        if (!xlEnabled && requested.ride_category === "xl") {
+          return res.status(503).json({
+            error: "RouteX XL is not available yet."
+          });
+        }
+
+        if (xlEnabled) rideCapacity = requested;
+      }
+    } catch (error) {
+      return res.status(400).json({
+        error: error.message
+      });
+    }
+
     const pickupLat = Number(req.query.pickup_lat);
     const pickupLng = Number(req.query.pickup_lng);
     const dropoffLat = Number(req.query.dropoff_lat);
@@ -8919,13 +9333,27 @@ const nightPricing = calculateRouteXNightFare(
   fare: nightPricing.journey_fare + pickupSurcharge,
 };
 
-   const loyaltyPreview = await getRouteXLoyaltyPreview(
+   const normalFare = Number(fare.fare);
+
+    fare.fare = calculateRouteXXLFare(
+      normalFare,
+      rideCapacity.ride_category
+    );
+
+    fare.normal_fare = normalFare;
+    fare.xl_surcharge = fare.fare - normalFare;
+    fare.passenger_count = rideCapacity.passenger_count;
+    fare.ride_category = rideCapacity.ride_category;
+
+    const loyaltyPreview = await getRouteXLoyaltyPreview(
       req,
       Number(fare.fare)
     );
 
     const quotePayload = {
       loyalty: loyaltyPreview,
+      passenger_count: rideCapacity.passenger_count,
+      ride_category: rideCapacity.ride_category,
   pickup_area: String(req.query.pickup_area || ""),
   dropoff_area: String(req.query.dropoff_area || ""),
   pickup_lat: pickupLat,

@@ -1,16 +1,17 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { API_URL } from "../lib/api";
+import RouteXCapacityLabel from "./RouteXCapacityLabel";
 
 type FareOffer = { id: number; driver_id: number; offered_fare: number; response: string; status: string; loyalty_discount?: number; passenger_amount?: number };
-type FareRequest = { id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[]; loyalty_discount?: number; expected_loyalty_discount?: number | string | null; booking_id?: number | string | null };
+type FareRequest = { pickup_lat?: number | string; pickup_lng?: number | string; passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[]; loyalty_discount?: number; expected_loyalty_discount?: number | string | null; booking_id?: number | string | null };
 const headers = (token: string) => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
 const MIN_OFFER = 20;
 const MAX_OFFER = 10000;
 const OFFER_STEP = 5;
 const clampOffer = (value: number) => Math.min(MAX_OFFER, Math.max(MIN_OFFER, Math.round(value / OFFER_STEP) * OFFER_STEP));
 
-export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { suggestedFare: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
+export function PassengerRegionalOffers({ passengerCount, suggestedFare, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { passengerCount?: number; suggestedFare: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
   const [amount, setAmount] = useState(() => clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : MIN_OFFER));
   const [request, setRequest] = useState<FareRequest | null>(null);
   const trackedRequestId = useRef<number | null>(null);
@@ -94,24 +95,86 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
     ? availableLoyalty : 0;
 
   const searching = Boolean(request?.status === "open" && new Date(request.expires_at).getTime() > now);
+  const activeCapacity = request?.passenger_count ?? null;
+  const activePickupLat = Number(request?.pickup_lat ?? pickupLat);
+  const activePickupLng = Number(request?.pickup_lng ?? pickupLng);
+
   const secondsLeft = searching && request ? Math.max(0, Math.ceil((new Date(request.expires_at).getTime() - now) / 1000)) : 0;
   useEffect(() => {
     if (!searching) return;
+
     let alive = true;
+    let pending = false;
+    const controller = new AbortController();
+
+    setOnlineCount(0);
+    setNearbyDrivers([]);
+
     const update = async () => {
+      if (!alive || pending) return;
+      pending = true;
+
       try {
-        const [online, nearby] = await Promise.all([
-          fetch(`${API_URL}/online-drivers`, { cache: "no-store" }),
-          fetch(`${API_URL}/available-drivers?pickup_lat=${encodeURIComponent(String(pickupLat))}&pickup_lng=${encodeURIComponent(String(pickupLng))}`, { cache: "no-store" })
-        ]);
-        if (alive && online.ok) { const d = await online.json(); setOnlineCount(Number(d.total) || 0); }
-        if (alive && nearby.ok) { const d = await nearby.json(); setNearbyDrivers(Array.isArray(d) ? d : []); }
-      } catch { /* Retain last available snapshot */ }
+        const params = new URLSearchParams({
+          pickup_lat: String(activePickupLat),
+          pickup_lng: String(activePickupLng),
+        });
+
+        if (activeCapacity !== null) {
+          params.set("passenger_count", String(activeCapacity));
+        }
+
+        const nearby = await fetch(
+          `${API_URL}/available-drivers?${params.toString()}`,
+          { cache: "no-store", signal: controller.signal }
+        );
+
+        if (!nearby.ok) throw new Error("Availability check failed");
+
+        const data = await nearby.json();
+        if (!alive) return;
+
+        const drivers = Array.isArray(data) ? data : [];
+        setNearbyDrivers(drivers);
+
+        if (activeCapacity !== null) {
+          setOnlineCount(drivers.length);
+        } else {
+          const online = await fetch(
+            `${API_URL}/online-drivers`,
+            { cache: "no-store", signal: controller.signal }
+          );
+
+          if (online.ok) {
+            const total = await online.json();
+            if (alive) setOnlineCount(Number(total.total) || 0);
+          }
+        }
+      } catch {
+        if (alive) {
+          setNearbyDrivers([]);
+          setOnlineCount(0);
+        }
+      } finally {
+        pending = false;
+      }
     };
-    if (Number.isFinite(pickupLat) && Number.isFinite(pickupLng)) void update();
+
+    if (
+      Number.isFinite(activePickupLat) &&
+      Number.isFinite(activePickupLng)
+    ) {
+      void update();
+    }
+
     const timer = window.setInterval(update, 5000);
-    return () => { alive = false; window.clearInterval(timer); };
-  }, [searching, pickupLat, pickupLng]);
+
+    return () => {
+      alive = false;
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [searching, activePickupLat, activePickupLng, activeCapacity, request?.id]);
 
   async function cancelOffer() {
     if (!request || cancelling) return;
@@ -128,6 +191,10 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
   }
 
   async function submit() {
+    if (!quoteToken) {
+      setError("Wait for your fare quote before submitting an offer.");
+      return;
+    }
     setError("");
     if (!Number.isFinite(amount) || amount < MIN_OFFER || amount > MAX_OFFER) {
       setError("Choose an offer between R20 and R10,000."); return;
@@ -137,7 +204,7 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
     try {
       const r = await fetch(`${API_URL}/regional-fare-requests`, {
         method: "POST", headers: headers(t),
-        body: JSON.stringify({ fare_quote_token: quoteToken, pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount }),
+        body: JSON.stringify({ fare_quote_token: quoteToken, ...(passengerCount !== undefined ? { passenger_count: passengerCount } : {}), pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount }),
       });
       const data = await r.json();
       if (!r.ok) throw Error(data.error || "Could not submit offer.");
@@ -244,6 +311,18 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
             <span className="relative flex h-12 w-12 items-center justify-center rounded-full bg-[#ed704d] shadow-lg"><span className="h-4 w-4 rounded-full border-[3px] border-white" /></span>
           </div>
           <h2 className="mt-5 text-[23px] font-semibold">Finding your driver...</h2>
+
+          {activeCapacity !== null && (
+            <div className="mt-3 inline-flex items-center gap-2 rounded-full bg-[#ff754d]/10 px-3 py-1.5 text-xs font-semibold text-[#ff754d]">
+              <span>
+                {request.ride_category === "xl" ? "RouteX XL" : "RouteX Normal"}
+              </span>
+              <span>·</span>
+              <span>
+                {activeCapacity} {activeCapacity === 1 ? "passenger" : "passengers"}
+              </span>
+            </div>
+          )}
           <p className="mt-2 text-xs text-[#6c7280] dark:text-white/70">Your fare offer is being sent to nearby RouteX drivers.</p>
         </div>
         <div className="mt-6 rounded-[28px] bg-[#e9edf5] p-5 shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:bg-[#24262e] dark:shadow-none">
@@ -341,7 +420,7 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
 
 
 
-  if (!quoteToken || suggestedFare <= 0) return null;
+  if (suggestedFare <= 0 || (!quoteToken && passengerCount === undefined)) return null;
 
   return <section className="mt-0 rounded-[24px] bg-[#e9edf5] p-3 text-[#202c40] shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:bg-[#242b39] dark:text-white dark:shadow-[7px_7px_18px_rgba(0,0,0,0.07),-7px_-7px_18px_rgba(48,51,61,0.85)]">
     <h3 className="text-sm font-bold">Offer your fare</h3>
@@ -410,7 +489,7 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
         <button
           type="button"
           aria-label="Decrease offer by R5"
-          disabled={busy || amount <= MIN_OFFER}
+          disabled={busy || !quoteToken || amount <= MIN_OFFER}
           onClick={() => setAmount(v => Math.max(MIN_OFFER, v - OFFER_STEP))}
           className="flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] text-[20px] font-bold text-[#202c40] shadow-[5px_5px_9px_#bcc5d3,-5px_-5px_9px_#ffffff] transition active:scale-95 active:shadow-[inset_3px_3px_6px_#bcc5d3,inset_-3px_-3px_6px_#ffffff] disabled:opacity-40 dark:bg-[#242b39] dark:text-white dark:shadow-[4px_4px_10px_rgba(0,0,0,0.09),-4px_-4px_10px_rgba(48,51,61,0.85)]"
         >−</button>
@@ -420,7 +499,7 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
         <button
           type="button"
           aria-label="Increase offer by R5"
-          disabled={busy || amount >= MAX_OFFER}
+          disabled={busy || !quoteToken || amount >= MAX_OFFER}
           onClick={() => setAmount(v => Math.min(MAX_OFFER, v + OFFER_STEP))}
           className="flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] text-[20px] font-bold text-[#202c40] shadow-[5px_5px_9px_#bcc5d3,-5px_-5px_9px_#ffffff] transition active:scale-95 active:shadow-[inset_3px_3px_6px_#bcc5d3,inset_-3px_-3px_6px_#ffffff] disabled:opacity-40 dark:bg-[#242b39] dark:text-white dark:shadow-[4px_4px_10px_rgba(0,0,0,0.09),-4px_-4px_10px_rgba(48,51,61,0.85)]"
         >+</button>
@@ -456,7 +535,7 @@ export function PassengerRegionalOffers({ suggestedFare, loyaltyDiscount = 0, qu
   </section>;
 }
 
-type DriverRequest = { id: number; pickup_address: string; dropoff_address: string; suggested_fare: number; passenger_offer: number; expires_at: string; distance_km?: number | null; my_response?: string | null; my_fare?: number | null; my_status?: string | null };
+type DriverRequest = { passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; pickup_address: string; dropoff_address: string; suggested_fare: number; passenger_offer: number; expires_at: string; distance_km?: number | null; my_response?: string | null; my_fare?: number | null; my_status?: string | null };
 export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) {
   const [requests, setRequests] = useState<DriverRequest[]>([]);
   const [counter, setCounter] = useState<Record<number, number>>({});
@@ -537,6 +616,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
     <p className="mt-1 text-xs opacity-70">Review passenger offers and respond with your price.</p>
     {!isAvailable ? <p className="mt-2 text-xs">Go online and set Available to view requests.</p> : requests.length === 0 ? <p className="mt-2 text-xs">No fare offers available right now.</p> : requests.map(r => <div key={r.id} className="mt-3 rounded-[19px] bg-[#e9eef6] p-3 text-xs shadow-[inset_5px_5px_11px_#cbd3df,inset_-5px_-5px_11px_#ffffff] dark:bg-[#28384d] dark:shadow-[inset_5px_5px_11px_#182638,inset_-5px_-5px_11px_#354a64]">
       <p className="font-semibold">{r.pickup_address} → {r.dropoff_address}</p>
+      <RouteXCapacityLabel ride={r} />
       <p className="mt-2 text-[11px] font-semibold text-[#52647d] dark:text-slate-200">
         📍 Trip distance: {r.distance_km != null && Number.isFinite(Number(r.distance_km))
           ? `${Number(r.distance_km).toFixed(1)} km`

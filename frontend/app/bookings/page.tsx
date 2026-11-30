@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import LocationPicker from "../components/LocationPicker";
 import { PassengerRegionalOffers } from "../components/RegionalFareOffers";
+import RouteXPassengerCapacity from "../components/RouteXPassengerCapacity";
 
 type RideType = "now" | "scheduled";
 
@@ -117,6 +118,9 @@ export default function BookingTestPage() {
   const [showDestinationMap, setShowDestinationMap] = useState(false);
 
   const [fare, setFare] = useState("");
+  const [passengerCount, setPassengerCount] = useState(1);
+  const xlEnabled =
+    process.env.NEXT_PUBLIC_ROUTEX_XL_ENABLED === "true";
 
   const [distanceKm, setDistanceKm] = useState<number | null>(null);
 
@@ -183,6 +187,18 @@ export default function BookingTestPage() {
       !selectedDestination ||
       (rideType === "now" && availabilityStatus !== "available")
     ) {
+      if (
+        xlEnabled &&
+        selectedPickup &&
+        selectedDestination &&
+        rideType === "now" &&
+        availabilityStatus === "checking"
+      ) {
+        setFareQuoteToken("");
+        setCalculatingFare(true);
+        return;
+      }
+
       setFareError("");
 
       setFare("");
@@ -208,8 +224,10 @@ export default function BookingTestPage() {
     const calculateFare = async () => {
       try {
         setCalculatingFare(true);
-        setFare("");
-        setLoyaltyDiscount(0);
+        if (!xlEnabled) {
+          setFare("");
+          setLoyaltyDiscount(0);
+        }
         setFareQuoteToken("");
 
         setFareError("");
@@ -230,6 +248,9 @@ export default function BookingTestPage() {
 
           dropoff_lng: String(selectedDestination.lng),
         });
+if (xlEnabled) {
+          params.set("passenger_count", String(passengerCount));
+        }
 // Send scheduled pickup date and time for accurate fare pricing.
 if (rideType === "scheduled") {
   params.set("travel_date", travelDate);
@@ -249,6 +270,16 @@ if (rideType === "scheduled") {
         if (!response.ok) {
           throw new Error(data?.error || "Fare calculation failed");
         }
+        if (
+          xlEnabled &&
+          (
+            Number(data.passenger_count) !== passengerCount ||
+            data.ride_category !== (passengerCount >= 5 ? "xl" : "normal")
+          )
+        ) {
+          throw new Error("Passenger capacity quote mismatch");
+        }
+
         const numericFare = Number(data.fare);
         const numericLoyaltyDiscount = Number(
           data.loyalty_discount || 0
@@ -345,6 +376,8 @@ if (rideType === "scheduled") {
     passenger?.token,
     promoCode,
     fareRetryKey,
+    passengerCount,
+    xlEnabled,
   ]);
 
   const searchPickupAddress = async (query: string) => {
@@ -626,53 +659,104 @@ if (rideType === "scheduled") {
     }
   };
 
-  const checkBookingAvailability = async (showChecking = true) => {
+  useEffect(() => {
     if (rideType !== "now") {
       setAvailabilityStatus("idle");
       return;
     }
 
-    if (showChecking) setAvailabilityStatus("checking");
-
-    try {
-      const response = await fetch(`${API_URL}/online-drivers`, {
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        throw new Error(`Online-driver check failed: ${response.status}`);
-      }
-
-      const data = await response.json();
-      const totalOnline = Number(data?.total);
-
-      // Only show the no-drivers warning when the online-drivers endpoint
-      // explicitly reports zero online drivers. An unknown response is not zero.
-      if (!Number.isFinite(totalOnline)) {
-        throw new Error("Online-driver response did not contain a valid total");
-      }
-
-      setOnlineDrivers(totalOnline);
-      setAvailabilityStatus(totalOnline > 0 ? "available" : "none");
-    } catch (error) {
-      console.error("BOOKING AVAILABILITY CHECK ERROR:", error);
-      setAvailabilityStatus("error");
+    if (xlEnabled && !selectedPickup) {
+      setAvailabilityStatus("idle");
+      setOnlineDrivers(0);
+      setAvailableDrivers([]);
+      return;
     }
-  };
 
-  useEffect(() => {
-    void checkBookingAvailability(true);
+    let active = true;
+    let pending = false;
+    const controller = new AbortController();
 
-    if (rideType !== "now") return;
+    setAvailabilityStatus("checking");
+
+    if (xlEnabled) {
+      setOnlineDrivers(0);
+      setAvailableDrivers([]);
+    }
+
+    const checkAvailability = async () => {
+      if (!active || pending) return;
+
+      pending = true;
+
+      try {
+        const capacityCheck = xlEnabled && selectedPickup != null;
+
+        const url = capacityCheck
+          ? `${API_URL}/available-drivers?pickup_lat=${selectedPickup.lat}&pickup_lng=${selectedPickup.lng}&passenger_count=${passengerCount}`
+          : `${API_URL}/online-drivers`;
+
+        const response = await fetch(url, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error(`Availability check failed: ${response.status}`);
+        }
+
+        const data = await response.json();
+
+        if (!active) return;
+
+        const totalOnline = capacityCheck
+          ? (Array.isArray(data) ? data.length : NaN)
+          : Number(data?.total);
+
+        if (!Number.isFinite(totalOnline) || totalOnline < 0) {
+          throw new Error("Invalid driver availability response");
+        }
+
+        if (capacityCheck) {
+          setAvailableDrivers(data);
+        }
+
+        setOnlineDrivers(totalOnline);
+        setAvailabilityStatus(totalOnline > 0 ? "available" : "none");
+
+      } catch (error) {
+        if (!active) return;
+
+        console.error("BOOKING AVAILABILITY CHECK ERROR:", error);
+
+        setAvailabilityStatus("error");
+
+        if (xlEnabled) {
+          setOnlineDrivers(0);
+          setAvailableDrivers([]);
+        }
+      } finally {
+        pending = false;
+      }
+    };
+
+    void checkAvailability();
 
     const interval = window.setInterval(() => {
-      void checkBookingAvailability(false);
+      void checkAvailability();
     }, 10000);
 
-    return () => window.clearInterval(interval);
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPickup?.lat, selectedPickup?.lng, rideType]);
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearInterval(interval);
+    };
+  }, [
+    selectedPickup?.lat,
+    selectedPickup?.lng,
+    rideType,
+    passengerCount,
+    xlEnabled,
+  ]);
 
   const loadOnlineDrivers = async () => {
     try {
@@ -699,7 +783,7 @@ if (rideType === "scheduled") {
       }
 
       const response = await fetch(
-        `${API_URL}/available-drivers?pickup_lat=${selectedPickup.lat}&pickup_lng=${selectedPickup.lng}`,
+        `${API_URL}/available-drivers?pickup_lat=${selectedPickup.lat}&pickup_lng=${selectedPickup.lng}${xlEnabled ? `&passenger_count=${passengerCount}` : ""}`,
       );
 
       if (!response.ok) {
@@ -719,7 +803,8 @@ if (rideType === "scheduled") {
   };
 
   useEffect(() => {
-    if (requestState !== "searching") return;
+    // XL uses the capacity-aware availability polling effect.
+    if (xlEnabled || requestState !== "searching") return;
 
     loadOnlineDrivers();
 
@@ -732,7 +817,7 @@ if (rideType === "scheduled") {
     }, 5000);
 
     return () => window.clearInterval(interval);
-  }, [requestState, selectedPickup]);
+  }, [requestState, selectedPickup, xlEnabled]);
 
   useEffect(() => {
     if (requestState !== "searching") return;
@@ -1064,6 +1149,7 @@ if (rideType === "scheduled") {
           fare_amount: numericFare,
 
           fare_quote_token: fareQuoteToken,
+          ...(xlEnabled ? { passenger_count: passengerCount } : {}),
 
           promo_code: promoCode.trim(),
 
@@ -1655,7 +1741,9 @@ if (rideType === "scheduled") {
                 Estimated fare
               </p>
               <p className="text-[34px] font-semibold tracking-[-0.05em]">
-                {calculatingFare ? "..." : fare ? `R${fare}` : "\u2014"}
+                {xlEnabled && fare
+                  ? `R${fare}`
+                  : calculatingFare ? "..." : fare ? `R${fare}` : "\u2014"}
               </p>
 
               {fareError &&
@@ -1751,12 +1839,34 @@ if (rideType === "scheduled") {
               )}
             </section>
 
+            {xlEnabled && (
+              <RouteXPassengerCapacity
+                passengerCount={passengerCount}
+                disabled={loading}
+                onChange={(count) => {
+                  setFareQuoteToken("");
+                  setAvailableDrivers([]);
+                  setFareError("");
+                  setCalculatingFare(true);
+                  if (rideType === "now") {
+                    setAvailabilityStatus("checking");
+                  }
+                  setPassengerCount(count);
+                }}
+              />
+            )}
+
             {process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true" && rideType === "now" && (
               <section className="mt-3 rounded-[22px] border border-white/80 bg-[#e9edf4] p-2 shadow-[6px_6px_15px_#c7cbd4,-6px_-6px_15px_#ffffff] dark:border-[#424b59] dark:bg-[#292e37] dark:shadow-none">
                 <PassengerRegionalOffers
+  passengerCount={xlEnabled ? passengerCount : undefined}
   suggestedFare={Number(fare) || 0}
   loyaltyDiscount={loyaltyDiscount}
-  quoteToken={fareQuoteToken}
+  quoteToken={
+    xlEnabled && (calculatingFare || availabilityStatus !== "available")
+      ? ""
+      : fareQuoteToken
+  }
   pickupAddress={selectedPickup?.address || ""}
   dropoffAddress={selectedDestination?.address || ""}
   pickupLat={selectedPickup?.lat ?? 0}
