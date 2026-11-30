@@ -9158,14 +9158,14 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
       // from a previous negotiation round.
       const offerResult = await client.query(`
         INSERT INTO routex_driver_offers
-          (request_id, driver_id, offered_fare, response, status)
-        VALUES ($1, $2, $3, 'accept', 'selected')
+          (request_id, driver_id, offered_fare, response, status, acknowledged_stops, route_acknowledged_at)
+        VALUES ($1, $2, $3, 'accept', 'selected', $4::jsonb, CASE WHEN jsonb_array_length($4::jsonb) > 0 THEN NOW() ELSE NULL END)
         ON CONFLICT (request_id, driver_id) DO UPDATE
           SET offered_fare = EXCLUDED.offered_fare,
-              response = 'accept', status = 'selected', updated_at = NOW()
+              response = 'accept', status = 'selected', acknowledged_stops = EXCLUDED.acknowledged_stops, route_acknowledged_at = EXCLUDED.route_acknowledged_at, updated_at = NOW()
           WHERE routex_driver_offers.status IN ('superseded', 'passenger_rejected')
         RETURNING id
-      `, [requestId, d.id, agreedFare]);
+      `, [requestId, d.id, agreedFare, JSON.stringify(Array.isArray(req.body.acknowledged_stops) ? req.body.acknowledged_stops.map(s => ({stop_order: s?.stop_order, address: s?.address})) : [])]);
       if (!offerResult.rowCount) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'You already responded to this passenger offer.' });
@@ -9229,12 +9229,12 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
     const nearby=await client.query(`SELECT (6371*ACOS(LEAST(1,GREATEST(-1,COS(RADIANS($1))*COS(RADIANS($2))*COS(RADIANS($3)-RADIANS($4))+SIN(RADIANS($1))*SIN(RADIANS($2)))))) AS km`,[d.current_lat,r.pickup_lat,d.current_lng,r.pickup_lng]);
     if (Number(nearby.rows[0].km)>30) {await client.query('ROLLBACK');return res.status(403).json({error:'Pickup is outside your 30 km service radius.'});}
     const finalFare=response==='accept'?Number(r.passenger_offer):response==='counter'?fare:20;
-    const result=await client.query(`INSERT INTO routex_driver_offers (request_id,driver_id,offered_fare,response,status)
-      VALUES($1,$2,$3,$4,$5)
+    const result=await client.query(`INSERT INTO routex_driver_offers (request_id,driver_id,offered_fare,response,status,acknowledged_stops,route_acknowledged_at)
+      VALUES($1,$2,$3,$4,$5,$6::jsonb,CASE WHEN jsonb_array_length($6::jsonb)>0 THEN NOW() ELSE NULL END)
       ON CONFLICT(request_id,driver_id) DO UPDATE
-      SET offered_fare=EXCLUDED.offered_fare,response=EXCLUDED.response,status=EXCLUDED.status,updated_at=NOW()
+      SET offered_fare=EXCLUDED.offered_fare,response=EXCLUDED.response,status=EXCLUDED.status,acknowledged_stops=EXCLUDED.acknowledged_stops,route_acknowledged_at=EXCLUDED.route_acknowledged_at,updated_at=NOW()
       WHERE routex_driver_offers.status IN ('superseded', 'passenger_rejected')
-      RETURNING *`,[r.id,d.id,finalFare,response,response==='decline'?'rejected':'active']);
+      RETURNING *`,[r.id,d.id,finalFare,response,response==='decline'?'rejected':'active',JSON.stringify(response==='counter' && r.intermediate_stops.length > 0 ? req.body.acknowledged_stops.map(s => ({stop_order:s.stop_order,address:s.address})) : [])]);
     if (!result.rowCount) {await client.query('ROLLBACK');return res.status(409).json({error:'You have already responded to the current passenger offer.'});}
     await client.query('COMMIT');res.status(201).json(result.rows[0]);
   } catch(e) {await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'Unable to submit response.'});} finally {client.release();}
@@ -9555,6 +9555,26 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This driver offer is no longer valid.' });
     }
+    if (
+      !Array.isArray(request.intermediate_stops) ||
+      (
+        request.intermediate_stops.length > 0 &&
+        (
+          !offer.route_acknowledged_at ||
+          !matchesRegionalRouteAcknowledgement(
+            request,
+            offer.acknowledged_stops
+          )
+        )
+      )
+    ) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        code: 'route_acknowledgement_required',
+        error: 'This driver has not confirmed the full journey. Please select another offer.'
+      });
+    }
+
     if ((loyaltyEnabled || expectedFare !== undefined) && expectedFare !== agreedFare) {
       await client.query('ROLLBACK');
       return res.status(409).json({
