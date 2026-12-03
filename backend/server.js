@@ -1503,18 +1503,7 @@ function isRouteXLoyaltyEnabledFor(passengerId) {
 
   const id = Number(passengerId);
 
-  if (!Number.isSafeInteger(id) || id <= 0) {
-    return false;
-  }
-
-  const allowlist = String(
-    process.env.ROUTEX_LOYALTY_PILOT_PASSENGER_IDS || ""
-  )
-    .split(",")
-    .map(value => value.trim())
-    .filter(value => /^[1-9]\d*$/.test(value));
-
-  return allowlist.includes(String(id));
+  return Number.isSafeInteger(id) && id > 0;
 }
 
 function authenticateLoyaltyBooking(req, res, next) {
