@@ -8,6 +8,7 @@ import RouteXCapacityLabel from "../components/RouteXCapacityLabel";
 import LogoutButton from "../components/LogoutButton";
 import { showNotification } from "../lib/notifications";
 import { API_URL } from "../lib/api";
+import DriverMembershipPanel from "./DriverMembershipPanel";
 import RouteXChat from "../components/RouteXChat";
 import { isValidSessionToken } from "../lib/session";
 
@@ -65,7 +66,7 @@ export default function DriverPortalPage() {
   const [stopBusyId, setStopBusyId] = useState<number | null>(null);
   const stopProgressLock = useRef(false);
   const [showRecentTrips, setShowRecentTrips] = useState(false);
-  const [driverSidebar, setDriverSidebar] = useState<"dashboard" | "earnings" | "trips" | "deliveries" | "profile" | null>(null);
+  const [driverSidebar, setDriverSidebar] = useState<"dashboard" | "earnings" | "trips" | "deliveries" | "profile" | null | "membership">(null);
   const [loadingScheduled, setLoadingScheduled] = useState(true);
   const [acceptingId, setAcceptingId] = useState<number | null>(null);
   const [startingId, setStartingId] = useState<number | null>(null);
@@ -2150,7 +2151,7 @@ className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg
               <aside role="dialog" aria-modal="true" aria-label="Driver navigation" className="absolute left-0 top-0 h-full w-[78vw] max-w-[300px] overflow-y-auto bg-[#e9edf4] dark:bg-[#1c1e24] px-5 pb-10 pt-6 shadow-[10px_0_30px_rgba(0,0,0,0.25)] animate-[slideIn_220ms_ease-out]">
                 <div className="flex items-center justify-between"><span className="text-xl font-semibold tracking-widest">ROUTE<span className="text-[#ff6846]">X</span></span><button type="button" onClick={() => setDriverSidebar(null)} aria-label="Close menu" className="rounded-xl p-2 text-xl">✕</button></div>
                 <nav className="mt-8 space-y-2" aria-label="Driver menu">
-                  {([ ["dashboard", "Dashboard", "⌂"], ["earnings", "My earnings", "◷"], ["trips", "Completed rides", "↶"], ["deliveries", "Completed deliveries", "▣"], ["profile", "My profile", "♙"] ] as const).map(([key,label,symbol]) => (
+                  {([ ["dashboard", "Dashboard", "⌂"], ["earnings", "My earnings", "◷"], ["trips", "Completed rides", "↶"], ["deliveries", "Completed deliveries", "▣"], ["profile", "My profile", "♙"], ["membership", "Membership & Payments", "R"] ] as const).map(([key,label,symbol]) => (
                     <button key={key} type="button" onClick={() => {setDriverSidebar(key);if(key==="trips")setShowRecentTrips(true);}} aria-current={driverSidebar===key?"page":undefined} className={`flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium ${driverSidebar===key?"text-[#ed684b] shadow-[inset_4px_4px_9px_#cdd1da,inset_-4px_-4px_9px_#fff] dark:shadow-[inset_4px_4px_9px_#171b22,inset_-4px_-4px_9px_#3c4350]":"text-[#344152] dark:text-[#e8ecf2]"}`}><span aria-hidden="true" className="w-7 text-center text-[22px] font-normal">{symbol}</span>{label}</button>
                   ))}
                 </nav>
@@ -2158,7 +2159,13 @@ className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg
                 {driver && [26, 39].includes(Number(driver.id)) && (<a href="/driver-portal/growth-partner" onClick={() => setDriverSidebar(null)} className="mt-3 flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium text-[#344152] dark:text-[#e8ecf2]"><span aria-hidden="true" className="w-7 text-center text-[21px]">◎</span>Growth Partner</a>)}
 <a href="https://wa.me/27799132513" target="_blank" rel="noopener noreferrer" className="flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium text-[#344152] dark:text-[#e8ecf2]"><span aria-hidden="true" className="w-7 text-center text-[21px]">✉</span>Support</a>
                 {driverSidebar === "dashboard" && <p className="mt-8 text-sm text-[#748198] dark:text-[#b1bccb]">Close the menu to view your driver dashboard.</p>}
-                {driverSidebar === "profile" && <div className="mt-7 space-y-3 text-sm"><h3 className="font-semibold">My profile</h3><p>{driver?.full_name || "Driver"}</p><p>{driver?.phone || ""}</p><button type="button" className="rounded-xl bg-[#ff6846] px-4 py-3 text-white" onClick={() => {setDriverSidebar(null);document.getElementById("routex-driver-photo")?.click();}}>Change profile photo</button></div>}
+                {driverSidebar === "membership" && (
+            <div className="mt-7 min-w-0">
+                <DriverMembershipPanel />
+            </div>
+        )}
+
+        {driverSidebar === "profile" && <div className="mt-7 space-y-3 text-sm"><h3 className="font-semibold">My profile</h3><p>{driver?.full_name || "Driver"}</p><p>{driver?.phone || ""}</p><button type="button" className="rounded-xl bg-[#ff6846] px-4 py-3 text-white" onClick={() => {setDriverSidebar(null);document.getElementById("routex-driver-photo")?.click();}}>Change profile photo</button></div>}
                 {driverSidebar === "deliveries" && <div className="mt-7 space-y-4"><h3 className="text-base font-semibold">Completed deliveries</h3>{myDeliveries.filter(d=>d.status==="delivered").length===0?<p className="text-sm text-[#748198]">No completed deliveries yet.</p>:myDeliveries.filter(d=>d.status==="delivered").map(d=><div key={d.id} className="rounded-2xl p-4 shadow-[4px_4px_10px_#c4c6ca,-4px_-4px_10px_#fff] dark:shadow-none"><p className="font-semibold">Delivery PX-{String(d.id).padStart(4,"0")}</p><RouteBox pickup={d.pickup_address} destination={d.dropoff_address}/><p className="mt-2 text-[#ff6846]">R{Number(d.fare_amount||0).toFixed(0)}</p></div>)}</div>}
           {driverSidebar === "earnings" && (<>
           {/* MONTHLY EARNINGS */}
