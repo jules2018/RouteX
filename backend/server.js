@@ -2849,6 +2849,16 @@ function requireRouteXAdmin(req, res, next) {
 // Must appear before the first /admin route. Protects GET, POST and future admin routes.
 app.use("/admin", requireRouteXAdmin);
 
+const registerDriverMembershipRoutes = require("./driverMembership");
+
+registerDriverMembershipRoutes(
+  app,
+  pool,
+  authenticateDriver,
+  requireRouteXAdmin
+);
+
+
 app.get("/admin/passengers", async (req, res) => {
   try {
     const result = await pool.query(`

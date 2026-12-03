@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { API_URL } from "../lib/api";
+import DriverMembershipAdmin from "./DriverMembershipAdmin";
 
 import {
   Activity,
@@ -38,7 +39,7 @@ type Section =
   | "passengers"
   | "analytics"
   | "monthly"
-  | "reimbursements";
+  | "reimbursements" | "memberships";
 
 type DriverReimbursement = {
   id: string;
@@ -214,6 +215,7 @@ const NAV = [
   { id: "analytics", label: "Analytics", icon: ChartNoAxesCombined },
   { id: "monthly", label: "Monthly Transport", icon: ClipboardList },
   { id: "reimbursements", label: "Driver Reimbursements", icon: Wallet },
+  { id: "memberships", label: "Driver Memberships", icon: Wallet },
 ] as const;
 
 const EMPTY_STATS: Stats = {
@@ -1671,6 +1673,10 @@ export default function AdminDashboardPage() {
               )}
             </section>
           )}
+          {section === "memberships" && (
+            <DriverMembershipAdmin adminKey={adminKey} />
+          )}
+
           {section === "reimbursements" && (
             <section>
               <SectionHeading
