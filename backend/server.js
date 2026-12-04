@@ -10139,6 +10139,289 @@ FROM trip_bookings tb
    PASSENGER LIVE DRIVER TRACKING
 ========================= */
 
+
+const routeXTrackingRouteCache = new Map();
+const routeXTrackingPending = new Map();
+
+app.get(
+  "/passenger-bookings/:passengerId/:bookingId/live-route",
+  authenticatePackagePassenger,
+  async (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    try {
+      const passengerId = req.authenticatedPassengerId;
+      const bookingId = Number(req.params.bookingId);
+
+      if (Number(req.params.passengerId) !== passengerId) {
+        return res.status(403).json({ error: "Access denied." });
+      }
+
+      if (!Number.isSafeInteger(bookingId) || bookingId <= 0) {
+        return res.status(400).json({ error: "Invalid booking." });
+      }
+
+      const result = await pool.query(`
+        SELECT
+          tb.id,
+          tb.trip_status,
+          tb.pickup_lat,
+          tb.pickup_lng,
+          tb.destination_lat,
+          tb.destination_lng,
+          tb.driver_arrived_at,
+          d.id AS driver_id,
+          d.current_lat,
+          d.current_lng,
+          d.location_updated_at,
+          EXTRACT(EPOCH FROM (
+            NOW() - d.location_updated_at
+          )) AS gps_age_seconds,
+          COALESCE(
+            (
+              SELECT jsonb_agg(
+                jsonb_build_object(
+                  'stop_order', bs.stop_order,
+                  'lat', bs.latitude,
+                  'lng', bs.longitude,
+                  'arrived_at', bs.arrived_at,
+                  'departed_at', bs.departed_at
+                )
+                ORDER BY bs.stop_order
+              )
+              FROM public.routex_booking_stops bs
+              WHERE bs.booking_id = tb.id
+            ),
+            '[]'::jsonb
+          ) AS stops
+        FROM trip_bookings tb
+        JOIN drivers d ON d.id = tb.assigned_driver_id
+        WHERE tb.id = $1
+          AND tb.passenger_id = $2
+          AND tb.trip_status IN ('Accepted', 'In Progress')
+        LIMIT 1
+      `, [bookingId, passengerId]);
+
+      if (!result.rowCount) {
+        return res.status(404).json({
+          error: "Active trip not found."
+        });
+      }
+
+      const trip = result.rows[0];
+
+      const valid = (value, limit) =>
+        value !== null &&
+        value !== undefined &&
+        String(value).trim() !== "" &&
+        Number.isFinite(Number(value)) &&
+        Math.abs(Number(value)) <= limit;
+
+      const validPoint = (point) =>
+        valid(point.lat, 90) &&
+        valid(point.lng, 180);
+
+      const inProgress = trip.trip_status === "In Progress";
+
+      const remainingStops = trip.stops.filter(
+        stop => !stop.departed_at
+      );
+
+      const base = {
+        booking_id: bookingId,
+        driver_id: trip.driver_id,
+        location_updated_at: trip.location_updated_at,
+        geometry: null,
+        distance_km: null,
+        duration_seconds: null,
+        next_stop_duration_seconds: null
+      };
+
+      if (!inProgress && trip.driver_arrived_at) {
+        return res.json({
+          ...base,
+          state: "arrived"
+        });
+      }
+
+      if (
+        inProgress &&
+        remainingStops[0]?.arrived_at
+      ) {
+        return res.json({
+          ...base,
+          state: "at_stop",
+          stop_order: remainingStops[0].stop_order
+        });
+      }
+
+      const age = Number(trip.gps_age_seconds);
+
+      if (
+        trip.gps_age_seconds == null ||
+        !Number.isFinite(age) ||
+        age < 0 ||
+        age > 30
+      ) {
+        return res.json({
+          ...base,
+          state: "gps_delayed"
+        });
+      }
+
+      const origin = {
+        lat: trip.current_lat,
+        lng: trip.current_lng
+      };
+
+      const target = inProgress
+        ? {
+            lat: trip.destination_lat,
+            lng: trip.destination_lng
+          }
+        : {
+            lat: trip.pickup_lat,
+            lng: trip.pickup_lng
+          };
+
+      const points = [
+        origin,
+        ...(inProgress ? remainingStops : []),
+        target
+      ];
+
+      if (
+        points.length > 12 ||
+        !points.every(validPoint)
+      ) {
+        return res.json({
+          ...base,
+          state: "route_unavailable"
+        });
+      }
+
+      const coordinates = points.map(
+        p => `${Number(p.lng)},${Number(p.lat)}`
+      ).join(";");
+
+      const phase = inProgress
+        ? "destination"
+        : "pickup";
+
+      const targetKey = points.slice(1).map(
+        p => `${Number(p.lng)},${Number(p.lat)}`
+      ).join(";");
+
+      const cacheKey =
+        `${bookingId}:${trip.driver_id}:${phase}:${targetKey}`;
+
+      const now = Date.now();
+
+      for (const [key, value] of routeXTrackingRouteCache) {
+        if (now - value.createdAt > 60000) {
+          routeXTrackingRouteCache.delete(key);
+        }
+      }
+
+      const cached = routeXTrackingRouteCache.get(cacheKey);
+
+      if (cached && now - cached.createdAt < 30000) {
+        return res.json(cached.data);
+      }
+
+      let pending = routeXTrackingPending.get(cacheKey);
+
+      if (!pending) {
+        if (routeXTrackingPending.size >= 20) {
+          return res.json({
+            ...base,
+            state: "route_unavailable"
+          });
+        }
+
+        pending = (async () => {
+          const url =
+            `https://router.project-osrm.org/route/v1/driving/` +
+            `${coordinates}?overview=full&geometries=geojson&steps=false`;
+
+          const response = await fetch(url, {
+            signal: AbortSignal.timeout(8000)
+          });
+
+          if (!response.ok) {
+            throw new Error("Routing unavailable.");
+          }
+
+          const data = await response.json();
+          const route = data.routes?.[0];
+
+          if (
+            data.code !== "Ok" ||
+            !route ||
+            route.geometry?.type !== "LineString" ||
+            !Array.isArray(route.geometry.coordinates) ||
+            route.geometry.coordinates.length < 2 ||
+            !Number.isFinite(route.distance) ||
+            !Number.isFinite(route.duration) ||
+            route.distance < 0 ||
+            route.duration < 0
+          ) {
+            throw new Error("Invalid route.");
+          }
+
+          const firstLeg = route.legs?.[0]?.duration;
+
+          const output = {
+            ...base,
+            state: "routing",
+            phase,
+            calculated_at: new Date().toISOString(),
+            geometry: route.geometry.coordinates,
+            distance_km: Number(
+              (route.distance / 1000).toFixed(2)
+            ),
+            duration_seconds: Math.round(route.duration),
+            next_stop_duration_seconds:
+              inProgress &&
+              remainingStops.length > 0 &&
+              Number.isFinite(firstLeg)
+                ? Math.round(firstLeg)
+                : null
+          };
+
+          routeXTrackingRouteCache.set(cacheKey, {
+            createdAt: Date.now(),
+            data: output
+          });
+
+          return output;
+        })();
+
+        routeXTrackingPending.set(cacheKey, pending);
+      }
+
+      try {
+        return res.json(await pending);
+      } catch {
+        return res.json({
+          ...base,
+          state: "route_unavailable"
+        });
+      } finally {
+        if (routeXTrackingPending.get(cacheKey) === pending) {
+          routeXTrackingPending.delete(cacheKey);
+        }
+      }
+
+    } catch (error) {
+      console.error("LIVE ROUTE ERROR:", error.code || "unknown");
+
+      return res.status(500).json({
+        error: "Unable to calculate live route."
+      });
+    }
+  }
+);
 app.get(
   "/passenger-bookings/:passengerId/:bookingId/driver-location",
   authenticatePackagePassenger,
@@ -10171,7 +10454,27 @@ app.get(
           tb.destination_lng,
           tb.driver_arrived_at,
           tb.passenger_coming_at,
-          tb.started_at
+          tb.started_at,
+          tb.pickup_address,
+          tb.dropoff_address,
+          COALESCE(
+            (
+              SELECT jsonb_agg(
+                jsonb_build_object(
+                  'stop_order', bs.stop_order,
+                  'address', bs.stop_address,
+                  'lat', bs.latitude,
+                  'lng', bs.longitude,
+                  'arrived_at', bs.arrived_at,
+                  'departed_at', bs.departed_at
+                )
+                ORDER BY bs.stop_order
+              )
+              FROM public.routex_booking_stops bs
+              WHERE bs.booking_id = tb.id
+            ),
+            '[]'::jsonb
+          ) AS intermediate_stops
 
         FROM trip_bookings tb
 
