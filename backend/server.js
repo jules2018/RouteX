@@ -2130,7 +2130,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
         }
       }
 
-      if (!isScheduledRide && bookingCapacity.passenger_count !== null) {
+      if (!isScheduledRide) {
         const capacityAvailability = await bookingClient.query(`
           SELECT d.id
           FROM public.drivers d
@@ -2139,7 +2139,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
             AND d.last_online_at > NOW() - INTERVAL '30 minutes'
             AND d.current_lat IS NOT NULL
             AND d.current_lng IS NOT NULL
-            AND d.passenger_capacity >= $1::integer
+            AND ($1::integer IS NULL OR d.passenger_capacity >= $1::integer)
             AND ($2::text = 'normal' OR d.xl_approved = true)
             AND NOT EXISTS (
               SELECT 1 FROM public.trip_bookings tb
@@ -9927,22 +9927,10 @@ const nightPricing = calculateRouteXNightFare(
   Number(routeFare.fare),
   farePickupAt
 );
-    // Scheduled fares do not depend on a driver being online today.
-    // Ride Now retains the existing live-driver pickup surcharge.
-    const pickupEstimate =
-      rideType === "now"
-        ? await calculateRouteXPickupDistance(pickupLat, pickupLng)
-        : null;
-    // Long out-of-town rides already include a distance allowance.
-    // Do not add a second driver-pickup surcharge to these rides.
-    // Keep the normal surcharge for local and shorter out-of-town rides.
-    const isLongOutOfTownRide =
-      routeFare.pricing_method === "distance" &&
-      Number(routeFare.out_of_town_fee) > 0 &&
-      Number(routeFare.distance_km) > 20;
-    const pickupSurcharge = isLongOutOfTownRide
-      ? 0
-      : (pickupEstimate?.surcharge ?? 0);
+    // Passenger fares are independent of live driver availability.
+// Passenger pickup surcharges are disabled.
+const pickupEstimate = null;
+const pickupSurcharge = 0;
  const fare = {
   ...routeFare,
 
