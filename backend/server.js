@@ -3404,6 +3404,89 @@ app.get("/addresses/search", async (req, res) => {
       "Upington Central",
       "Vaalkroek",
     ];
+    const isRouteXRegionalCoordinate = (lat, lng) => {
+      if (lat == null || lng == null ||
+          String(lat).trim() === "" ||
+          String(lng).trim() === "") return false;
+
+      const latitude = Number(lat);
+      const longitude = Number(lng);
+
+      return Number.isFinite(latitude) &&
+        Number.isFinite(longitude) &&
+        latitude >= -30 && latitude <= -27 &&
+        longitude >= 19 && longitude <= 23;
+    };
+
+    // RouteX regional destination search.
+    const regionalTowns = [
+      "Keimoes",
+      "Kakamas",
+      "Kanoneiland",
+      "Groblershoop"
+    ];
+
+    const regionalQuery = query.toLowerCase().trim();
+
+    const regionalTown = regionalTowns.find((town) => {
+      const name = town.toLowerCase();
+
+      return regionalQuery === name ||
+        regionalQuery.endsWith(" " + name) ||
+        regionalQuery.endsWith(", " + name);
+    });
+
+    if (regionalTown) {
+      const townName = regionalTown.toLowerCase();
+
+      const regionalResults = await searchGeoapifyAddress(
+        `${query}, Northern Cape, South Africa`
+      );
+
+      const validRegionalResults = regionalResults.filter((item) => {
+        const locations = [
+          item.city,
+          item.town,
+          item.village,
+          item.suburb,
+          item.name
+        ].filter(Boolean).map(value =>
+          String(value).trim().toLowerCase()
+        );
+
+        return isRouteXRegionalCoordinate(item.lat, item.lon) &&
+          locations.includes(townName) &&
+          !["country", "state", "county", "postcode"].includes(
+            String(item.result_type || "").toLowerCase()
+          );
+      });
+
+      validRegionalResults.sort((a, b) => {
+        const score = (item) =>
+          regionalQuery === townName &&
+          ["city", "town", "village"].includes(item.result_type)
+            ? 1 : 0;
+
+        return score(b) - score(a);
+      });
+
+      if (validRegionalResults.length > 0) {
+        return res.json(validRegionalResults.slice(0, 8).map(item => ({
+          address: item.name || item.address_line1 || regionalTown,
+          full_address: item.formatted || regionalTown,
+          area_name: regionalTown,
+          place_type: item.result_type || "place",
+          lat: Number(item.lat),
+          lng: Number(item.lon),
+          source: "geoapify-regional"
+        })));
+      }
+
+      if (regionalQuery !== "kanoneiland") {
+        return res.json([]);
+      }
+    }
+
     const isUpingtonGeoResult = (item) => {
       const searchableLocation = [
         item.city,
@@ -3419,7 +3502,7 @@ app.get("/addresses/search", async (req, res) => {
         .join(" ")
         .toLowerCase();
 
-      return searchableLocation.includes("upington");
+      return isRouteXRegionalCoordinate(item.lat, item.lon) && searchableLocation.includes("upington");
     };
 
     const geoResultMatchesStreet = (item, searchQuery) => {
@@ -3642,7 +3725,7 @@ app.get("/addresses/search", async (req, res) => {
     );
     // Return usable local matches immediately.
     const localWithCoordinates = localResult.rows.filter((item) => {
-      if (item.latitude === null || item.longitude === null) {
+      if (!isRouteXRegionalCoordinate(item.latitude, item.longitude)) {
         return false;
       }
 
@@ -4191,8 +4274,9 @@ app.get("/addresses/search", async (req, res) => {
               String(item.display_name || "")
                 .toLowerCase()
                 .includes("upington"),
-            ) || geocodeData[0];
+            );
 
+          if (!match || !isRouteXRegionalCoordinate(match.lat, match.lon)) continue;
           const lat = Number(match.lat);
           const lng = Number(match.lon);
 
@@ -4330,7 +4414,7 @@ app.get("/addresses/search", async (req, res) => {
           const displayName = String(item.display_name || "");
 
           // We only want results relevant to Upington.
-          if (!displayName.toLowerCase().includes("upington")) {
+          if (!isRouteXRegionalCoordinate(item.lat, item.lon) || !displayName.toLowerCase().includes("upington")) {
             continue;
           }
 
