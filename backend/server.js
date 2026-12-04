@@ -213,6 +213,7 @@ const upload = multer({
 });
 
 const allowedOrigins = [
+  "https://localhost",
   "https://routex-frontend.onrender.com",
 ];
 
