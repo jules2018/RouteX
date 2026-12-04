@@ -10162,7 +10162,16 @@ app.get(
           d.vehicle_color,
           d.license_plate,
           d.current_lat AS driver_lat,
-          d.current_lng AS driver_lng
+          d.current_lng AS driver_lng,
+          d.location_updated_at,
+          EXTRACT(EPOCH FROM (
+            NOW() - d.location_updated_at
+          )) AS gps_age_seconds,
+          tb.destination_lat,
+          tb.destination_lng,
+          tb.driver_arrived_at,
+          tb.passenger_coming_at,
+          tb.started_at
 
         FROM trip_bookings tb
 
