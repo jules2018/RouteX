@@ -39,8 +39,39 @@ function registerDriverMembershipRoutes(app, pool, authenticateDriver, requireRo
       [req.authenticatedDriverId]
     );
 
+    const plans = await pool.query(
+      "SELECT plan_code, plan_name, monthly_fee, monthly_transport_access FROM public.driver_membership_plans WHERE active = true ORDER BY monthly_fee"
+    );
+
+    const data = result.rows[0].data;
+
+    const memberships = await pool.query(
+      "SELECT membership_id AS id, plan_code, verified_amount, outstanding_balance, standard_active, plus_active, payment_status, pending_payments FROM public.driver_membership_entitlements WHERE driver_id = $1 AND billing_month IN ($2::date, ($2::date + interval '1 month')::date)",
+      [req.authenticatedDriverId, data.current_month]
+    );
+
+    for (const key of ["current_membership", "next_membership"]) {
+      if (data[key]) {
+        const match = memberships.rows.find(
+          m => String(m.id) === String(data[key].membership_id)
+        );
+        if (match) {
+          Object.assign(data[key], {
+            plan_code: match.plan_code,
+            verified_amount: Number(match.verified_amount),
+            outstanding_balance: Number(match.outstanding_balance),
+            standard_active: match.standard_active,
+            plus_active: match.plus_active,
+            pending_payments: Number(match.pending_payments),
+            status: match.payment_status
+          });
+        }
+      }
+    }
+
     res.json({
-      ...result.rows[0].data,
+      ...data,
+      plans: plans.rows,
       bank_details: getMembershipBankDetails()
     });
   }));
@@ -50,10 +81,10 @@ function registerDriverMembershipRoutes(app, pool, authenticateDriver, requireRo
     const result = await pool.query(`
       SELECT
         p.id AS payment_id,
-        m.billing_month,
+        m.billing_month::text AS billing_month,
         m.invoice_reference,
-        m.start_date,
-        m.end_date,
+        m.start_date::text AS start_date,
+        m.end_date::text AS end_date,
         p.amount,
         p.payment_reference,
         p.payment_method,
@@ -117,6 +148,30 @@ function registerDriverMembershipRoutes(app, pool, authenticateDriver, requireRo
 
   // REQUEST CURRENT OR NEXT MONTH MEMBERSHIP
   app.post("/driver/membership/request", authenticateDriver, handle(async (req, res) => {
+    const { billing_month, plan_code = "standard" } = req.body;
+
+    if (!["standard", "plus"].includes(plan_code)) {
+      return res.status(400).json({
+        error: "Please select a valid membership plan."
+      });
+    }
+
+    if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(String(billing_month))) {
+      return res.status(400).json({
+        error: "A valid billing month is required."
+      });
+    }
+
+    const result = await pool.query(
+      "SELECT public.request_driver_membership($1, $2::date, $3) AS data",
+      [req.authenticatedDriverId, billing_month, plan_code]
+    );
+
+    res.json(result.rows[0].data);
+  }));
+
+  // UPGRADE ROUTEX TO ROUTEX PLUS
+  app.post("/driver/membership/upgrade", authenticateDriver, handle(async (req, res) => {
     const { billing_month } = req.body;
 
     if (!/^\d{4}-(0[1-9]|1[0-2])-01$/.test(String(billing_month))) {
@@ -126,7 +181,7 @@ function registerDriverMembershipRoutes(app, pool, authenticateDriver, requireRo
     }
 
     const result = await pool.query(
-      "SELECT public.request_driver_membership($1, $2::date) AS data",
+      "SELECT public.upgrade_driver_membership($1, $2::date) AS data",
       [req.authenticatedDriverId, billing_month]
     );
 
@@ -193,22 +248,18 @@ function registerDriverMembershipRoutes(app, pool, authenticateDriver, requireRo
         m.id AS membership_id,
         m.driver_id,
         TRIM(d.full_name) AS driver_name,
-        m.billing_month,
+        m.billing_month::text AS billing_month,
         m.fee_amount,
+        m.plan_code,
         m.invoice_reference,
-        m.start_date,
-        m.end_date,
+        m.start_date::text AS start_date,
+        m.end_date::text AS end_date,
         m.paid_at,
-        CASE
-          WHEN m.status = 'cancelled' THEN 'Cancelled'
-          WHEN m.status = 'active'
-            AND m.paid_at IS NOT NULL THEN 'Paid'
-          WHEN p.status = 'pending' THEN 'Awaiting verification'
-          WHEN m.end_date <
-            (NOW() AT TIME ZONE 'Africa/Johannesburg')::date
-            THEN 'Not renewed'
-          ELSE 'Awaiting payment'
-        END AS membership_status,
+        e.payment_status AS membership_status,
+        e.verified_amount,
+        e.outstanding_balance,
+        e.standard_active,
+        e.plus_active,
         p.id AS payment_id,
         p.amount AS submitted_amount,
         p.payment_reference,
@@ -217,14 +268,16 @@ function registerDriverMembershipRoutes(app, pool, authenticateDriver, requireRo
         p.rejection_reason
       FROM public.driver_memberships m
       JOIN public.drivers d ON d.id = m.driver_id
+      JOIN public.driver_membership_entitlements e
+        ON e.membership_id = m.id
       LEFT JOIN LATERAL (
         SELECT *
         FROM public.driver_membership_payments
         WHERE membership_id = m.id
         ORDER BY
           CASE status
-            WHEN 'verified' THEN 1
-            WHEN 'pending' THEN 2
+            WHEN 'pending' THEN 1
+            WHEN 'verified' THEN 2
             ELSE 3
           END,
           submitted_at DESC
@@ -237,43 +290,27 @@ function registerDriverMembershipRoutes(app, pool, authenticateDriver, requireRo
   }));
 
   // ADMIN VERIFY PAYMENT
-  app.post("/admin/memberships/payments/:id/verify", requireRouteXAdmin, handle(async (req, res) => {
-    const {
-      bank_transaction_id,
-      bank_payment_date,
-      bank_received_amount,
-      admin_notes
-    } = req.body;
+  app.post("/admin/memberships/payments/:id/verify",
+    requireRouteXAdmin,
+    handle(async (req, res) => {
 
-    if (
-      !/^[1-9]\d*$/.test(req.params.id) ||
-      typeof bank_transaction_id !== "string" ||
-      !bank_transaction_id.trim() ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(String(bank_payment_date)) ||
-      !/^\d+(\.\d{1,2})?$/.test(String(bank_received_amount)) ||
-      Number(bank_received_amount) <= 0
-    ) {
-      return res.status(400).json({
-        error: "Valid bank transaction details are required."
-      });
-    }
+      if (
+        !/^[1-9]\d*$/.test(req.params.id) ||
+        req.body?.confirmed !== true
+      ) {
+        return res.status(400).json({
+          error: "Please confirm that the bank payment has been received."
+        });
+      }
 
-    const result = await pool.query(
-      `SELECT public.verify_driver_membership_payment(
-        $1, $2, $3, $4::date, $5, $6
-      ) AS data`,
-      [
-        req.params.id,
-        "RouteX Admin",
-        bank_transaction_id.trim(),
-        bank_payment_date,
-        bank_received_amount,
-        typeof admin_notes === "string" ? admin_notes : null
-      ]
-    );
+      const result = await pool.query(
+        "SELECT public.confirm_driver_membership_payment($1, $2, $3) AS data",
+        [req.params.id, "RouteX Admin", true]
+      );
 
-    res.json(result.rows[0].data);
-  }));
+      res.json(result.rows[0].data);
+    })
+  );
 
   // ADMIN REJECT PAYMENT
   app.post("/admin/memberships/payments/:id/reject", requireRouteXAdmin, handle(async (req, res) => {

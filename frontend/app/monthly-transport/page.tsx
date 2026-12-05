@@ -11,28 +11,263 @@ export default function MonthlyTransportPage(){
 const [step,setStep]=useState(0),[type,setType]=useState<"work"|"school">("work");
 const [pickup,setPickup]=useState(""),[destination,setDestination]=useState("");
 const [departure,setDeparture]=useState("07:00"),[returnTime,setReturnTime]=useState("16:00");
-const [startDate,setStartDate]=useState("2026-11-30"),[returnTrip,setReturnTrip]=useState(true);
+const [scheduleType,setScheduleType]=useState<"fixed"|"shift"|"rotating">("fixed");
+const [rosterFrequency,setRosterFrequency]=useState("weekly");
+const [scheduleNotes,setScheduleNotes]=useState("");
+type ShiftPattern = {
+    name:string;
+    departure_time:string;
+    return_time:string;
+    return_next_day:boolean;
+    operating_days:number[];
+};
+const [shifts,setShifts]=useState<ShiftPattern[]>([
+    {
+        name:"Morning shift",
+        departure_time:"06:00",
+        return_time:"14:00",
+        return_next_day:false,
+        operating_days:[1,2,3,4,5]
+    }
+]);
+
+function updateShift(index:number,patch:Partial<ShiftPattern>){
+    setShifts(old=>old.map((s,i)=>i===index?{...s,...patch}:s));
+}
+
+function addShift(){
+    setShifts(old=>[...old,{
+        name:`Shift ${old.length+1}`,
+        departure_time:"14:00",
+        return_time:"22:00",
+        return_next_day:false,
+        operating_days:[1,2,3,4,5]
+    }]);
+}
+
+const todaySA = new Intl.DateTimeFormat("en-CA",{
+    timeZone:"Africa/Johannesburg",
+    year:"numeric",
+    month:"2-digit",
+    day:"2-digit"
+}).format(new Date());
+
+const [startDate,setStartDate]=useState(todaySA),[returnTrip,setReturnTrip]=useState(true);
 const [travelDays,setTravelDays]=useState([1,2,3,4,5]),[count,setCount]=useState(1);
 const [phone,setPhone]=useState(""),[consent,setConsent]=useState(false);
 const [error,setError]=useState(""),[sending,setSending]=useState(false),[submitted,setSubmitted]=useState(false);
 function validate(){if(step===0&&(!pickup.trim()||!destination.trim()||pickup.trim().length<2||destination.trim().length<2))return "Enter your pickup area and destination (at least two characters).";
-if(step===1&&(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||travelDays.length===0))return "Choose a valid preferred date and at least one travel day.";
+if(step===1){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(startDate)||startDate<todaySA)
+        return "Choose today or a future start date.";
+
+    if(scheduleType==="fixed"&&travelDays.length===0)
+        return "Choose at least one travel day.";
+
+    if(scheduleType!=="fixed"){
+        for(const s of shifts){
+            if(!s.name.trim()||s.operating_days.length===0||
+               !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.departure_time))
+                return "Complete the name, pickup time and days for every shift.";
+
+            if(returnTrip&&(
+                !/^([01]\d|2[0-3]):[0-5]\d$/.test(s.return_time)||
+                (!s.return_next_day&&s.return_time<=s.departure_time)
+            ))
+                return "Check return times and select next day for overnight shifts.";
+        }
+    }
+}
 if(step===2){const p=phone.replace(/\D/g,"");if(!/^(0[1-9]\d{8}|27[1-9]\d{8})$/.test(p))return "Enter a valid South African WhatsApp number.";if(!consent)return "Please confirm consent to continue.";}return "";}
 async function next(){const problem=validate();if(problem){setError(problem);return;}setError("");if(step<2){setStep(step+1);return;}
-setSending(true);try{const response=await fetch(`${API_URL}/monthly-transport/interests`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({transport_type:type,pickup_area:pickup.trim(),destination:destination.trim(),departure_time:departure,return_time:returnTrip?returnTime:null,needs_return:returnTrip,operating_days:travelDays,passenger_count:count,whatsapp_number:phone,whatsapp_consent:consent,preferred_start_date:startDate})});const json=await response.json().catch(()=>({}));if(!response.ok)throw new Error(json.error||"Unable to register interest. Please try again.");setSubmitted(true);}catch(e){setError(e instanceof Error?e.message:"Unable to register interest.");}finally{setSending(false);}}
+setSending(true);try{
+        const passengerToken = JSON.parse(
+            localStorage.getItem("passenger") || "null"
+        )?.token;
+const response=await fetch(`${API_URL}/monthly-transport/interests`,{method:"POST",headers:{
+    "Content-Type":"application/json",
+    ...(passengerToken ? {
+        Authorization: "Bearer " + passengerToken
+    } : {})
+},body:JSON.stringify({transport_type:type,pickup_area:pickup.trim(),destination:destination.trim(),departure_time:scheduleType==="fixed"?departure:shifts[0].departure_time,
+return_time:returnTrip?(scheduleType==="fixed"?returnTime:shifts[0].return_time):null,
+needs_return:returnTrip,
+operating_days:scheduleType==="fixed"?travelDays:Array.from(new Set(shifts.flatMap(s=>s.operating_days))).sort(),
+schedule_type:scheduleType,
+shift_schedules:scheduleType==="fixed"?[]:shifts.map(s=>({
+    ...s,
+    return_time:returnTrip?s.return_time:null,
+    return_next_day:returnTrip&&s.return_next_day
+})),
+roster_frequency:scheduleType==="rotating"?rosterFrequency:null,
+schedule_notes:scheduleNotes,passenger_count:count,whatsapp_number:phone,whatsapp_consent:consent,publication_consent:consent,preferred_start_date:startDate})});const json=await response.json().catch(()=>({}));if(!response.ok)throw new Error(json.error||"Unable to register interest. Please try again.");setSubmitted(true);}catch(e){setError(e instanceof Error?e.message:"Unable to register interest.");}finally{setSending(false);}}
 const dayNames=travelDays.map(n=>days[n-1]).join(", ");
 return <main className="rx-monthly wrap"><style>{STYLE}</style>
-<section className="hero"><div className="hero-brand"><div className="logo">Route<span>X</span></div><span className="hero-location">UPINGTON</span></div><div className="tag">COMING SOON • REGISTER YOUR INTEREST</div><h1>Monthly <em>transport.</em></h1><p>Need reliable transport to work or school in Upington? Share your pickup area, destination and weekly schedule. RouteX is gathering interest to plan possible monthly routes.</p><div className="hint">✦ Free interest registration · No payment required</div></section>
+<section className="hero"><div className="hero-brand"><div className="logo">Route<span>X</span></div><span className="hero-location">UPINGTON</span></div><div className="tag">COMING SOON • REGISTER YOUR INTEREST</div><h1>Monthly <em>transport.</em></h1><p>Need reliable transport to work or school in Upington? Share your pickup area, destination and weekly schedule. RouteX helps connect you with local drivers offering regular transport.</p><div className="hint">✦ Free interest registration · No payment required</div></section>
 <div className="layout"><section className="surface" id="formSurface"><div className="stepbar" aria-label="Registration progress">{[0,1,2].map(n=><span key={n} className={`step ${n<=step?"active":""}`}/>)}</div>
-{submitted?<div className="success" role="status"><div className="check">✓</div><h2>Interest registered!</h2><p>Thank you. RouteX has received your request. We may contact you on WhatsApp if a suitable route becomes available. This is not a confirmed booking.</p></div>:<>
+{submitted?<div className="success" role="status"><div className="check">✓</div><h2>Interest registered!</h2><p>Thank you. RouteX has received your request. We may contact you on WhatsApp if a suitable driver becomes available. This is not a confirmed booking.</p></div>:<>
 {step===0&&<><div className="eyebrow">Step 01 / 03</div><h2>Who needs a ride?</h2><p className="sub">Choose a transport category and tell us your regular journey.</p><div className="choices"><button type="button" className={`choice ${type==="work"?"selected":""}`} onClick={()=>setType("work")} aria-pressed={type==="work"}><span className="symbol">💼</span><strong>Work transport</strong><small>Daily commute to and from work</small></button><button type="button" className={`choice ${type==="school"?"selected":""}`} onClick={()=>setType("school")} aria-pressed={type==="school"}><span className="symbol">🎓</span><strong>School transport</strong><small>Parent or guardian enquiry</small></button></div><div className="field"><label htmlFor="rxPickup">Pickup area</label><input id="rxPickup" maxLength={150} placeholder="e.g. Rosedale" value={pickup} onChange={e=>setPickup(e.target.value)}/></div><div className="field"><label htmlFor="rxDest">{type==="school"?"School / drop-off destination":"Work / drop-off destination"}</label><input id="rxDest" maxLength={150} placeholder={type==="school"?"e.g. Hoërskool Duineveld":"e.g. Upington CBD"} value={destination} onChange={e=>setDestination(e.target.value)}/></div></>}
-{step===1&&<><div className="eyebrow">Step 02 / 03</div><h2>Choose your schedule</h2><p className="sub">Select your preferred start date, regular travel days and pickup times.</p><div className="field"><label htmlFor="rxDate">Preferred start date</label><div className="date-picker"><button type="button" className="date-arrow" onClick={()=>setStartDate(shiftDate(startDate,-1))} aria-label="Previous day">‹</button><div className="date-center"><strong>{dateLabel(startDate)}</strong><small>{startDate}</small><input id="rxDate" type="date" value={startDate} onChange={e=>setStartDate(e.target.value)}/></div><button type="button" className="date-arrow" onClick={()=>setStartDate(shiftDate(startDate,1))} aria-label="Next day">›</button></div></div><div className="two"><div className="field"><label>Morning pickup time <small className="hint15">15 min intervals</small></label><div className="time-picker"><button type="button" className="time-arrow" onClick={()=>setDeparture(shiftTime(departure,-15))} aria-label="Earlier pickup">−</button><output className="time-display">{departure}</output><button type="button" className="time-arrow" onClick={()=>setDeparture(shiftTime(departure,15))} aria-label="Later pickup">+</button></div></div><div className="field"><label>Return pickup time <small className="hint15">15 min intervals</small></label><div className={`time-picker ${!returnTrip?"disabled":""}`}><button type="button" className="time-arrow" disabled={!returnTrip} onClick={()=>setReturnTime(shiftTime(returnTime,-15))} aria-label="Earlier return">−</button><output className="time-display">{returnTime}</output><button type="button" className="time-arrow" disabled={!returnTrip} onClick={()=>setReturnTime(shiftTime(returnTime,15))} aria-label="Later return">+</button></div></div></div><label className="toggle"><input type="checkbox" checked={returnTrip} onChange={e=>setReturnTrip(e.target.checked)}/> I need return transport</label><div className="field"><label>Travel days</label><div className="days">{days.map((name,i)=><button type="button" key={name} className={`day ${travelDays.includes(i+1)?"selected":""}`} aria-pressed={travelDays.includes(i+1)} onClick={()=>setTravelDays(old=>old.includes(i+1)?old.filter(x=>x!==i+1):[...old,i+1].sort())}>{name}</button>)}</div></div><div className="field"><label htmlFor="rxCount">Number of {type==="school"?"children":"passengers"}</label><select id="rxCount" value={count} onChange={e=>setCount(Number(e.target.value))}>{Array.from({length:10},(_,i)=><option key={i} value={i+1}>{i+1}</option>)}</select></div></>}
-{step===2&&<><div className="eyebrow">Step 03 / 03</div><h2>Review your request</h2><p className="sub">Confirm your details and give permission for RouteX to contact you.</p><div className="review"><p><b>Transport:</b> {type==="work"?"Work":"School"}</p><p><b>Route:</b> {pickup} → {destination}</p><p><b>Preferred start:</b> {startDate}</p><p><b>Pickup:</b> {departure}</p><p><b>Return:</b> {returnTrip?returnTime:"Not required"}</p><p><b>Days:</b> {dayNames}</p><p><b>{type==="school"?"Children":"Passengers"}:</b> {count}</p></div><div className="field"><label htmlFor="rxPhone">{type==="school"?"Parent / guardian WhatsApp number":"WhatsApp number"}</label><input id="rxPhone" type="tel" inputMode="tel" placeholder="e.g. 082 123 4567" value={phone} onChange={e=>setPhone(e.target.value)}/></div><label className="consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/><span>I agree that RouteX may use these details to assess monthly transport demand and contact me on WhatsApp about this service. This is not a confirmed booking. <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a>.</span></label></>}
+{step===1&&<><div className="eyebrow">Step 02 / 03</div><h2>Choose your schedule</h2><p className="sub">Select your preferred start date, regular travel days and pickup times.</p><div className="field"><label htmlFor="rxDate">Preferred start date</label><div className="date-picker"><button type="button" className="date-arrow" onClick={()=>setStartDate(shiftDate(startDate,-1))} aria-label="Previous day">‹</button><div className="date-center"><strong>{dateLabel(startDate)}</strong><small>{startDate}</small><input id="rxDate" type="date" value={startDate} onChange={e=>setStartDate(e.target.value)}/></div><button type="button" className="date-arrow" onClick={()=>setStartDate(shiftDate(startDate,1))} aria-label="Next day">›</button></div></div><div className="field">
+    <label htmlFor="scheduleType">What is your work or school schedule?</label>
+    <select id="scheduleType" value={scheduleType}
+        onChange={e=>setScheduleType(e.target.value as "fixed"|"shift"|"rotating")}>
+        <option value="fixed">Same times every day</option>
+        <option value="shift">Different shifts or days</option>
+        <option value="rotating">Rotating or changing roster</option>
+    </select>
+</div>
+
+{scheduleType==="fixed"?<><div className="two"><div className="field"><label>Pickup time <small className="hint15">15 min intervals</small></label><div className="time-picker"><button type="button" className="time-arrow" onClick={()=>setDeparture(shiftTime(departure,-15))} aria-label="Earlier pickup">−</button><output className="time-display">{departure}</output><button type="button" className="time-arrow" onClick={()=>setDeparture(shiftTime(departure,15))} aria-label="Later pickup">+</button></div></div><div className="field"><label>Return pickup time <small className="hint15">15 min intervals</small></label><div className={`time-picker ${!returnTrip?"disabled":""}`}><button type="button" className="time-arrow" disabled={!returnTrip} onClick={()=>setReturnTime(shiftTime(returnTime,-15))} aria-label="Earlier return">−</button><output className="time-display">{returnTime}</output><button type="button" className="time-arrow" disabled={!returnTrip} onClick={()=>setReturnTime(shiftTime(returnTime,15))} aria-label="Later return">+</button></div></div></div><label className="toggle"><input type="checkbox" checked={returnTrip} onChange={e=>setReturnTrip(e.target.checked)}/> I need return transport</label><div className="field"><label>Travel days</label><div className="days">{days.map((name,i)=><button type="button" key={name} className={`day ${travelDays.includes(i+1)?"selected":""}`} aria-pressed={travelDays.includes(i+1)} onClick={()=>setTravelDays(old=>old.includes(i+1)?old.filter(x=>x!==i+1):[...old,i+1].sort())}>{name}</button>)}</div></div></>:<>
+    {shifts.map((shift,index)=>(
+        <div key={index} className="shift-card">
+            <div className="shift-heading">
+                <strong>Shift {index+1}</strong>
+                {shifts.length>1&&
+                    <button type="button" className="btn secondary"
+                        onClick={()=>setShifts(old=>old.filter((_,i)=>i!==index))}>
+                        Remove
+                    </button>
+                }
+            </div>
+
+            <div className="field">
+                <label>Shift name</label>
+                <input maxLength={80} value={shift.name}
+                    onChange={e=>updateShift(index,{name:e.target.value})}
+                    placeholder="e.g. Night shift"/>
+            </div>
+
+            <div className="two">
+                <div className="field">
+                    <label>Pickup time</label>
+                    <input type="time" value={shift.departure_time}
+                        onChange={e=>updateShift(index,{departure_time:e.target.value})}/>
+                </div>
+                {returnTrip&&
+                    <div className="field">
+                        <label>Return pickup time</label>
+                        <input type="time" value={shift.return_time}
+                            onChange={e=>updateShift(index,{return_time:e.target.value})}/>
+                    </div>
+                }
+            </div>
+
+            {returnTrip&&
+                <label className="toggle">
+                    <input type="checkbox" checked={shift.return_next_day}
+                        onChange={e=>updateShift(index,{return_next_day:e.target.checked})}/>
+                    Return journey is the following day
+                </label>
+            }
+
+            <div className="field">
+                <label>{scheduleType==="rotating"?"Possible pickup days":"Pickup days"}</label>
+                <div className="days">
+                    {days.map((name,i)=>(
+                        <button type="button" key={name}
+                            className={`day ${shift.operating_days.includes(i+1)?"selected":""}`}
+                            aria-pressed={shift.operating_days.includes(i+1)}
+                            onClick={()=>updateShift(index,{
+                                operating_days:shift.operating_days.includes(i+1)
+                                    ?shift.operating_days.filter(d=>d!==i+1)
+                                    :[...shift.operating_days,i+1].sort()
+                            })}>
+                            {name}
+                        </button>
+                    ))}
+                </div>
+            </div>
+        </div>
+    ))}
+
+    <button type="button" className="btn secondary"
+        disabled={shifts.length>=14} onClick={addShift}>
+        + Add another shift
+    </button>
+
+    {scheduleType==="rotating"&&
+        <div className="field">
+            <label>How often does your roster change?</label>
+            <select value={rosterFrequency}
+                onChange={e=>setRosterFrequency(e.target.value)}>
+                <option value="weekly">Every week</option>
+                <option value="fortnightly">Every two weeks</option>
+                <option value="monthly">Every month</option>
+                <option value="irregular">Irregularly</option>
+            </select>
+        </div>
+    }
+
+    <label className="toggle">
+        <input type="checkbox" checked={returnTrip}
+            onChange={e=>setReturnTrip(e.target.checked)}/>
+        I need return transport
+    </label>
+</>}
+
+<div className="field">
+    <label>Additional schedule requirements (optional)</label>
+    <textarea className="schedule-notes" rows={3} maxLength={500}
+        value={scheduleNotes}
+        onChange={e=>setScheduleNotes(e.target.value)}
+        placeholder="Overtime, public holidays, changing shifts or special arrangements"/>
+</div>
+<div className="field"><label htmlFor="rxCount">Number of {type==="school"?"children":"passengers"}</label><select id="rxCount" value={count} onChange={e=>setCount(Number(e.target.value))}>{Array.from({length:10},(_,i)=><option key={i} value={i+1}>{i+1}</option>)}</select></div></>}
+{step===2&&<><div className="eyebrow">Step 03 / 03</div><h2>Review your request</h2><p className="sub">Confirm your details and give permission for RouteX to contact you.</p><div className="review"><p><b>Transport:</b> {type==="work"?"Work":"School"}</p><p><b>Route:</b> {pickup} → {destination}</p><p><b>Preferred start:</b> {startDate}</p>{scheduleType==="fixed"?<>
+    <p><b>Pickup:</b> {departure}</p>
+    <p><b>Return:</b> {returnTrip?returnTime:"Not required"}</p>
+    <p><b>Days:</b> {dayNames}</p>
+</>:<>
+    <p><b>Schedule:</b> {scheduleType==="rotating"?"Rotating roster":"Shift work"}</p>
+    {shifts.map((s,i)=>(
+        <div key={i} className="shift-review">
+            <b>{s.name}</b>
+            <p>Pickup: {s.departure_time}</p>
+            <p>Return: {returnTrip?s.return_time:"Not required"}
+                {returnTrip&&s.return_next_day?" (next day)":""}</p>
+            <p>Days: {s.operating_days.map(d=>days[d-1]).join(", ")}</p>
+        </div>
+    ))}
+    {scheduleType==="rotating"&&<p><b>Roster:</b> {rosterFrequency}</p>}
+</>}
+{scheduleNotes&&<p><b>Additional requirements:</b> {scheduleNotes}</p>}<p><b>{type==="school"?"Children":"Passengers"}:</b> {count}</p></div><div className="field"><label htmlFor="rxPhone">{type==="school"?"Parent / guardian WhatsApp number":"WhatsApp number"}</label><input id="rxPhone" type="tel" inputMode="tel" placeholder="e.g. 082 123 4567" value={phone} onChange={e=>setPhone(e.target.value)}/></div><label className="consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/><span>I agree that RouteX may contact me on WhatsApp and share my general pickup area, destination, travel schedule and passenger count with eligible RouteX drivers so they can submit transport offers. My name, phone number and private address will not be shared before I accept an offer and give permission. This is not a confirmed booking. <a href="/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a>.</span></label></>}
 {error&&<div className="error" role="alert">{error}</div>}<div className="actions">{step>0&&<button className="btn secondary" type="button" disabled={sending} onClick={()=>{setStep(step-1);setError("");}}>← Back</button>}<button className="btn primary" type="button" disabled={sending} onClick={next}>{sending?"Submitting…":step===2?"Register my interest ✓":"Continue →"}</button></div></>}
-</section><aside className="surface aside"><div className="eyebrow">Live preview</div><h3>Your journey</h3><div className="mini"><small>Transport</small><b>{type==="work"?"Work transport":"School transport"}</b></div><div className="mini"><small>Pickup</small><b>{pickup||"Not selected"}</b></div><div className="mini"><small>Destination</small><b>{destination||"Not selected"}</b></div><div className="mini"><small>Preferred start</small><b>{startDate}</b></div><div className="mini"><small>Departure</small><b>{departure}</b></div><div className="mini"><small>Travel days</small><b>{dayNames||"None"}</b></div><div className="notice">ⓘ This is an interest registration, not a confirmed booking. Routes, prices and launch dates are not yet confirmed.</div></aside></div><p className="footer">RouteX • Upington · Routes, fares and launch dates are not yet confirmed.</p></main>;
+</section><aside className="surface aside"><div className="eyebrow">Live preview</div><h3>Your journey</h3><div className="mini"><small>Transport</small><b>{type==="work"?"Work transport":"School transport"}</b></div><div className="mini"><small>Pickup</small><b>{pickup||"Not selected"}</b></div><div className="mini"><small>Destination</small><b>{destination||"Not selected"}</b></div><div className="mini"><small>Preferred start</small><b>{startDate}</b></div><div className="mini"><small>Departure</small><b>{scheduleType==="fixed"?departure:`${shifts.length} shift patterns`}</b></div><div className="mini"><small>Travel days</small><b>{scheduleType==="fixed"?(dayNames||"None"):"Varies by shift"}</b></div><div className="notice">ⓘ This is an interest registration, not a confirmed booking. Transport arrangements and fares are subject to driver and customer agreement.</div></aside></div><p className="footer">RouteX • Upington · Register your interest. No payment required.</p></main>;
 }
 
 const STYLE = `
+.shift-card{
+    margin:14px 0;
+    padding:16px;
+    border:1px solid #d2d8e2;
+    border-radius:17px;
+    background:#e7ebf1;
+}
+.shift-heading{
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    gap:10px;
+    color:#263d52;
+}
+.shift-review{
+    padding:10px;
+    margin:10px 0;
+    border-left:3px solid #ff711c;
+    background:#ffffff70;
+    border-radius:8px;
+}
+.schedule-notes{
+    width:100%;
+    padding:12px;
+    border:1px solid #dce0e7;
+    border-radius:13px;
+    background:#edf0f4;
+    color:#24272e;
+    font:inherit;
+    resize:vertical;
+}
+
 :root{--orange:#ff711c;--ink:#16181e;--muted:#69717c;--bg:#edf0f4;--shadow:10px 10px 24px #cdd2da,-10px -10px 24px #fff;--inset:inset 5px 5px 10px #cdd2da,inset -5px -5px 10px #fff}*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 5% 0%,#e2e5eb,transparent 32%),var(--bg);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink)}button,input,select{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #ff9a61;outline-offset:3px}.wrap{max-width:950px;margin:auto;padding:22px 16px 70px}.top{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:20px}.logo{font-weight:900;font-size:29px;letter-spacing:-1.6px}.logo span{color:var(--orange)}.tag{font-size:11px;font-weight:800;letter-spacing:.12em;color:#ac4c13}.pill{background:#fff;border:1px solid #e2e5ea;border-radius:30px;padding:9px 13px;font-size:12px;font-weight:750}.hero{background:linear-gradient(130deg,#111318,#252831);border-radius:28px;padding:30px;color:#fff;position:relative;overflow:hidden;box-shadow:0 18px 38px #171a2230}.hero:after{content:'X';position:absolute;right:15px;top:-110px;font-size:350px;font-weight:900;color:#ffffff08;pointer-events:none}.hero>*{position:relative;z-index:1}.hero h1{font-size:clamp(30px,5vw,47px);line-height:1.07;letter-spacing:-.05em;margin:10px 0}.hero h1 em{font-style:normal;color:#ff8a3b}.hero p{color:#d2d4db;max-width:520px;margin:0}.hero .hint{display:inline-flex;gap:8px;align-items:center;margin-top:22px;background:#ffffff14;border:1px solid #ffffff2c;border-radius:99px;padding:8px 12px;font-size:12px}.layout{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:22px;margin-top:25px}.surface{border-radius:25px;background:var(--bg);box-shadow:var(--shadow);padding:25px}.stepbar{display:flex;align-items:center;gap:10px;margin-bottom:22px}.step{flex:1;height:7px;border-radius:9px;background:#d9dde3;transition:background .3s}.step.active{background:var(--orange)}.eyebrow{font-size:11px;color:#b65b1b;font-weight:900;letter-spacing:.13em;text-transform:uppercase}.surface h2{font-size:25px;letter-spacing:-.035em;margin:5px 0}.sub{color:var(--muted);font-size:13px;margin:0 0 24px}.choices{display:grid;grid-template-columns:1fr 1fr;gap:14px}.choice{border:1px solid #ffffffaa;background:var(--bg);border-radius:20px;box-shadow:6px 6px 13px #cbd0d8,-6px -6px 13px #fff;text-align:left;padding:19px;transition:transform .2s,box-shadow .2s,border .2s;min-height:132px}.choice:hover{transform:translateY(-3px)}.choice.selected{box-shadow:var(--inset);border:2px solid var(--orange);background:#f2f3f6}.choice .symbol{font-size:27px;display:block;margin-bottom:8px}.choice strong{display:block;font-size:17px}.choice small{display:block;color:var(--muted);font-size:12px;margin-top:3px}.field{margin:16px 0}.field label{display:block;font-size:13px;font-weight:800;margin-bottom:8px}.field input,.field select{display:block;width:100%;border:1px solid #dce0e7;border-radius:15px;padding:14px 15px;background:#edf0f4;box-shadow:var(--inset);color:#24272e;min-height:52px}.field input::placeholder{color:#9096a0}.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}.days{display:flex;gap:8px;flex-wrap:wrap}.day{min-width:49px;border:0;background:var(--bg);border-radius:13px;padding:12px;box-shadow:4px 4px 9px #cbd0d8,-4px -4px 9px #fff;font-weight:750}.day.selected{background:var(--orange);color:#fff;box-shadow:inset 3px 3px 6px #c45112,inset -2px -2px 6px #ffad77}.toggle{display:flex;align-items:center;gap:12px;font-weight:700;margin:15px 0}.toggle input,.consent input{width:19px;height:19px;accent-color:var(--orange)}.actions{display:flex;gap:12px;justify-content:space-between;margin-top:28px}.btn{border:0;border-radius:14px;padding:14px 21px;font-weight:850;transition:transform .15s}.btn:hover{transform:translateY(-2px)}.primary{background:linear-gradient(135deg,#ff8c37,#ff6815);color:#fff;box-shadow:5px 6px 14px #e36e2855}.secondary{background:var(--bg);box-shadow:5px 5px 11px #cbd0d8,-5px -5px 11px #fff;color:#3d434c}.aside{align-self:start;position:sticky;top:18px}.aside h3{margin:0 0 14px}.mini{padding:12px 0;border-bottom:1px solid #d7dce3}.mini small{display:block;color:var(--muted);font-size:11px}.mini b{font-size:13px;overflow-wrap:anywhere}.notice{margin-top:20px;padding:14px;border-radius:15px;background:#e1e5eb;color:#39404b;font-size:12px}.review{background:var(--bg);border-radius:18px;padding:14px;box-shadow:var(--inset)}.review p{margin:9px 0}.consent{display:flex;gap:10px;align-items:flex-start;margin:22px 0;font-size:13px;color:#515965}.consent input{flex-shrink:0;margin-top:2px}.error{color:#aa311a;font-size:13px;margin-top:12px;font-weight:700}.success{text-align:center;padding:35px 10px}.success .check{display:grid;place-items:center;background:#e6f9e9;color:#1c8b47;width:76px;height:76px;border-radius:50%;font-size:38px;margin:0 auto 20px;box-shadow:var(--shadow)}.hidden{display:none!important}.footer{text-align:center;font-size:12px;color:var(--muted);margin-top:28px}@media(max-width:750px){.layout{grid-template-columns:1fr}.aside{position:static;order:0}.aside .mini{display:inline-block;width:48%;vertical-align:top}.surface{padding:20px}.hero{padding:24px}}@media(max-width:480px){.choices,.two{grid-template-columns:1fr}.choice{min-height:110px}.hero h1{font-size:34px}.surface h2{font-size:23px}.wrap{padding:12px 12px 50px}.aside .mini{width:48%;padding:7px 0}.aside .notice{margin-top:10px}.aside{padding:15px}.aside h3{font-size:17px;margin-bottom:6px}.pill{font-size:10px}}@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 
 

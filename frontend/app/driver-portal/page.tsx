@@ -9,6 +9,7 @@ import LogoutButton from "../components/LogoutButton";
 import { showNotification } from "../lib/notifications";
 import { API_URL } from "../lib/api";
 import DriverMembershipPanel from "./DriverMembershipPanel";
+import MonthlyTransportPanel from "./MonthlyTransportPanel";
 import RouteXChat from "../components/RouteXChat";
 import { isValidSessionToken } from "../lib/session";
 
@@ -67,6 +68,7 @@ export default function DriverPortalPage() {
   const stopProgressLock = useRef(false);
   const [showRecentTrips, setShowRecentTrips] = useState(false);
   const [showMembershipPage, setShowMembershipPage] = useState(false);
+  const [showMonthlyOpportunities, setShowMonthlyOpportunities] = useState(false);
   const [driverSidebar, setDriverSidebar] = useState<"dashboard" | "earnings" | "trips" | "deliveries" | "profile" | null | "membership">(null);
   const [loadingScheduled, setLoadingScheduled] = useState(true);
   const [acceptingId, setAcceptingId] = useState<number | null>(null);
@@ -1065,13 +1067,17 @@ const response = await fetch(
           <div className="mx-auto w-full max-w-[790px] px-5 pb-10 pt-6">
             <button
               type="button"
-              onClick={() => setShowMembershipPage(false)}
+              onClick={() => { setShowMonthlyOpportunities(false); setShowMembershipPage(false); }}
               className="mb-6 rounded-xl px-4 py-3 text-sm font-semibold shadow-[4px_4px_9px_#cdd1da,-4px_-4px_9px_#ffffff] dark:shadow-[4px_4px_9px_#171b22,-4px_-4px_9px_#3c4350]"
             >
               &larr; Back to dashboard
             </button>
 
-            <DriverMembershipPanel />
+            {showMonthlyOpportunities ? (
+          <MonthlyTransportPanel driverName={driver?.full_name || "Driver"} onOpenMembership={() => setShowMonthlyOpportunities(false)} />
+        ) : (
+          <DriverMembershipPanel />
+        )}
           </div>
         </div>
       )}
@@ -2173,7 +2179,16 @@ className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg
                     <button key={key} type="button" onClick={() => {if(key==="membership"){setDriverSidebar(null);setShowMembershipPage(true);return;}setDriverSidebar(key);if(key==="trips")setShowRecentTrips(true);}} aria-current={driverSidebar===key?"page":undefined} className={`flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium ${driverSidebar===key?"text-[#ed684b] shadow-[inset_4px_4px_9px_#cdd1da,inset_-4px_-4px_9px_#fff] dark:shadow-[inset_4px_4px_9px_#171b22,inset_-4px_-4px_9px_#3c4350]":"text-[#344152] dark:text-[#e8ecf2]"}`}><span aria-hidden="true" className="w-7 text-center text-[22px] font-normal">{symbol}</span>{label}</button>
                   ))}
                 </nav>
-                <a href="/driver-portal/monthly-transport" onClick={() => setDriverSidebar(null)} className="mt-3 flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium text-[#344152] dark:text-[#e8ecf2]"><span aria-hidden="true" className="w-7 text-center text-[21px]">▤</span>Monthly shared transport</a>
+                <button type="button"
+          onClick={() => {
+            setDriverSidebar(null);
+            setShowMonthlyOpportunities(true);
+            setShowMembershipPage(true);
+          }}
+          className="mt-3 flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium">
+          Monthly Transport Opportunities
+        </button>
+        <a href="/driver-portal/monthly-transport" onClick={() => setDriverSidebar(null)} className="mt-3 flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium text-[#344152] dark:text-[#e8ecf2]"><span aria-hidden="true" className="w-7 text-center text-[21px]">▤</span>Monthly shared transport</a>
                 {driver && [26, 39].includes(Number(driver.id)) && (<a href="/driver-portal/growth-partner" onClick={() => setDriverSidebar(null)} className="mt-3 flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium text-[#344152] dark:text-[#e8ecf2]"><span aria-hidden="true" className="w-7 text-center text-[21px]">◎</span>Growth Partner</a>)}
 <a href="https://wa.me/27799132513" target="_blank" rel="noopener noreferrer" className="flex w-full items-center gap-4 rounded-[17px] px-4 py-4 text-left text-[14px] font-medium text-[#344152] dark:text-[#e8ecf2]"><span aria-hidden="true" className="w-7 text-center text-[21px]">✉</span>Support</a>
                 {driverSidebar === "dashboard" && <p className="mt-8 text-sm text-[#748198] dark:text-[#b1bccb]">Close the menu to view your driver dashboard.</p>}
