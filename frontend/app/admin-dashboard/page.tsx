@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 
 import { API_URL } from "../lib/api";
 import DriverMembershipAdmin from "./DriverMembershipAdmin";
+import MonthlyTransportAdmin from "./MonthlyTransportAdmin";
 
 import {
   Activity,
@@ -1844,6 +1845,10 @@ export default function AdminDashboardPage() {
           )}
 
           {section === "monthly" && (
+  <MonthlyTransportAdmin adminKey={adminKey} />
+)}
+
+{section === "monthly" && (
             <section>
               <SectionHeading
                 eyebrow="Route planning"

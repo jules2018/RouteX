@@ -12,8 +12,15 @@ export default function DriverMembershipPanel() {
   const [message, setMessage] = useState("");
   const [showAgreement, setShowAgreement] = useState(false);
   const [accepted, setAccepted] = useState(false);
-  const [nextMonth, setNextMonth] = useState(false);
-  const [reference, setReference] = useState("");
+  const nextMonth = false;
+
+  
+  const [selectedPlan, setSelectedPlan] = useState("standard");
+
+  useEffect(() => {
+    setPaymentConfirmed(false);
+  }, [selectedPlan]);
+  const [paymentConfirmed, setPaymentConfirmed] = useState(false);
 
   const [paymentHistory, setPaymentHistory] = useState<any[]>([]);
   const [showHistory, setShowHistory] = useState(false);
@@ -41,9 +48,9 @@ export default function DriverMembershipPanel() {
   }
 
 
-  const card = "rounded-2xl bg-[#e9edf4] p-4 shadow-[5px_5px_12px_#c6ccd5,-5px_-5px_12px_#ffffff] dark:bg-[#252830] dark:shadow-[5px_5px_12px_#14161b,-4px_-4px_10px_#30343d]";
+  const card = "rounded-[24px] border border-white/60 bg-[#e9edf4] p-3 shadow-[5px_5px_12px_#c6ccd5,-5px_-5px_12px_#ffffff] dark:bg-[#252830] dark:shadow-[5px_5px_12px_#14161b,-4px_-4px_10px_#30343d]";
 
-  const primary = "w-full rounded-xl bg-[#ff6846] px-4 py-3 text-[13px] font-semibold text-white shadow-md disabled:opacity-40";
+  const primary = "w-full rounded-xl bg-gradient-to-r from-[#233653] via-[#747395] to-[#b88089] px-3 py-2.5 text-[13px] font-semibold text-white shadow-md disabled:opacity-40";
 
   const secondary = "rounded-xl px-3 py-2.5 text-[13px] font-semibold shadow-[3px_3px_7px_#c6ccd5,-3px_-3px_7px_#ffffff] dark:shadow-[3px_3px_7px_#15171c,-3px_-3px_7px_#30343d]";
 
@@ -82,6 +89,12 @@ export default function DriverMembershipPanel() {
     ]);
 
     setOverview(membershipData);
+    const existing = nextMonth
+      ? membershipData.next_membership
+      : membershipData.current_membership;
+    if (existing?.plan_code) {
+      setSelectedPlan(existing.plan_code);
+    }
     setAgreement(agreementData.agreement);
   }
 
@@ -161,30 +174,35 @@ export default function DriverMembershipPanel() {
   const pending = membership?.status === "Awaiting verification";
   const cancelled = membership?.status === "Cancelled";
 
-  const fee = Number(membership?.fee_amount ?? overview.monthly_fee);
+  const planChanged = !!membership &&
+    (membership.plan_code || "standard") !== selectedPlan;
+
+  const selectedFee = Number(
+    overview.plans?.find((p: any) =>
+      p.plan_code === selectedPlan
+    )?.monthly_fee ?? (selectedPlan === "plus" ? 149 : 99)
+  );
+
+  const fee = Number(
+    !planChanged && membership
+      ? membership.outstanding_balance ?? membership.fee_amount
+      : selectedFee
+  );
+
+  const canUpgrade =
+    selectedPlan === "plus" &&
+    membership?.plan_code === "standard" &&
+    paid &&
+    !pending &&
+    overview.billing_enabled;
+
+  const upgradeAmount = Math.max(
+    selectedFee - Number(membership?.verified_amount ?? 0),
+    0
+  );
 
   return (
-    <section className="mt-6 space-y-4 text-[#344152] dark:text-[#e8ecf2]">
-
-      <div className="flex items-center justify-between">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-widest text-[#596779] dark:text-[#aab5c4]">
-            Driver account
-          </p>
-          <h2 className="mt-1 text-[21px] font-semibold">
-            Membership &amp; Payments
-          </h2>
-        </div>
-
-        <button
-          type="button"
-          className={secondary}
-          disabled={busy}
-          onClick={() => void action(async () => {})}
-        >
-          Refresh
-        </button>
-      </div>
+    <section className="mt-3 space-y-3 text-[#344152] dark:text-[#e8ecf2]">
 
       {!overview.billing_enabled && (
         <div className={card}>
@@ -198,69 +216,172 @@ export default function DriverMembershipPanel() {
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3">
-        {[false, true].map((next) => (
-          <button
-            key={String(next)}
-            type="button"
-            onClick={() => {
-              setNextMonth(next);
-              setReference("");
-              setMessage("");
-              setError("");
-            }}
-            className={`${secondary} ${
-              nextMonth === next
-                ? "text-[#ff6846] ring-1 ring-[#ff6846]"
-                : ""
-            }`}
-          >
-            {formatMonth(next ? followingMonth : currentMonth)}
-          </button>
-        ))}
-      </div>
-
-      <div className={card}>
-        <div className="flex items-center justify-between">
-          <p className="text-[12px] font-semibold">
-            Monthly membership
-          </p>
-          <span className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-            paid
-              ? "bg-[#ff6846] text-white"
-              : "bg-slate-500/15"
-          }`}>
-            {membership?.status || "Not purchased"}
-          </span>
-        </div>
-
-        <div className="mt-4 flex items-baseline gap-2">
-          <span className="text-[30px] font-semibold tracking-tight">
-            R{fee.toFixed(2)}
-          </span>
-          <span className="text-[12px] text-[#596779] dark:text-[#aab5c4]">
-            / month
-          </span>
-        </div>
-
-        <p className="mt-1 text-[12px] text-[#596779] dark:text-[#aab5c4]">
-          {membership
-            ? `${formatDate(membership.start_date)} - ${formatDate(membership.end_date)}`
-            : formatMonth(selectedMonth)}
+      {!pending && !paid && (
+<div className="space-y-3">
+        <h3 className="text-[16px] font-semibold">
+          Choose your membership
+        </h3>
+        <p className="text-[12px] opacity-70">
+          Choose the plan that suits the way you want to earn.
         </p>
 
-        <div className="mt-4 flex justify-between border-t border-slate-400/20 pt-3 text-[13px]">
-          <span>Ride commission</span>
-          <strong className="text-[#ff6846]">0%</strong>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {[
+            {
+              id: "standard",
+              name: "RouteX",
+              price: Number(overview.plans?.find((p: any) => p.plan_code === "standard")?.monthly_fee ?? 99),
+              tagline: "Drive. Deliver. Earn.",
+              gradient: "linear-gradient(110deg,#233653,#536d89,#747395)",
+              benefits: [
+                "Immediate ride requests",
+                "Scheduled bookings",
+                "Passenger fare offers",
+                "Package deliveries",
+                "Driver earnings dashboard",
+                "No commission on rides",
+                "Flexible working hours"
+              ]
+            },
+            {
+              id: "plus",
+              name: "RouteX Plus",
+              price: Number(overview.plans?.find((p: any) => p.plan_code === "plus")?.monthly_fee ?? 149),
+              tagline: "Build your customer base.",
+              gradient: "linear-gradient(110deg,#233653,#747395,#b88089)",
+              benefits: [
+                "All RouteX benefits",
+                "Monthly transport opportunities",
+                "Submit your own monthly fares",
+                "Build a regular customer base",
+                "No additional fee per customer",
+                "Recurring income potential",
+                "No monthly fare commission",
+                "Direct customer contact after activation"
+              ]
+            }
+          ].map(plan => (
+            <div
+              key={plan.id}
+              className={card + " flex flex-col gap-2"}
+              
+            >
+              <div
+                className="relative rounded-[18px] px-4 py-3 text-white shadow-[inset_2px_2px_5px_#ffffff18,inset_-2px_-2px_5px_#00000018]"
+                style={{background:plan.gradient}}
+              >
+                <svg className="absolute right-4 top-4 opacity-90" width="26" height="26"
+                  viewBox="0 0 24 24" fill="none"
+                  stroke={plan.id === "plus" ? "#f8cfaa" : "#ffffff"}
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round">
+                  {plan.id === "plus" ? (
+                    <path d="M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5L12 2z"/>
+                  ) : (
+                    <path d="M5 17H3V11l3-6h12l3 6v6h-2M5 17h14M5 17v2M19 17v2M3 11h18M7 14h2M15 14h2"/>
+                  )}
+                </svg>
+
+                <h3 className="pr-9 text-[17px] font-semibold">
+                  {plan.name}
+                </h3>
+
+                <p className="mt-1 text-[11px] opacity-80">
+                  {plan.tagline}
+                </p>
+
+                <div className="mt-2 flex items-baseline gap-1">
+                  <span className="text-[26px] font-semibold">
+                    R{plan.price}
+                  </span>
+                  <span className="text-[11px] opacity-80">
+                    / month
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex-1 space-y-1.5 px-1 py-1">
+                {plan.benefits.map((benefit, index) => (
+                  <div key={benefit}
+                    className="flex items-center gap-2 text-[12px] leading-snug">
+                    <span
+    className="grid h-7 w-7 shrink-0 place-items-center rounded-[9px] shadow-[2px_2px_5px_#c6ccd5,-2px_-2px_5px_#ffffff] dark:shadow-none"
+    style={{
+      background: [
+        "linear-gradient(145deg,#f0f2ff,#d8dfff)",
+        "linear-gradient(145deg,#fff4e9,#f7dfc7)",
+        "linear-gradient(145deg,#e6f7ef,#cde9dd)",
+        "linear-gradient(145deg,#f6edff,#e5d8f3)"
+      ][index % 4],
+      color: ["#5965c4","#dc793b","#278e70","#9560bb"][index % 4]
+    }}
+  >
+  <svg width="15" height="15"
+                      viewBox="0 0 24 24"
+                      fill="none" stroke="currentColor"
+                      strokeWidth="1.8"
+                      className="shrink-0">
+                      <circle cx="12" cy="12" r="9"/>
+                      <path d="m8 12 3 3 5-6"/>
+                    </svg></span>
+                    <span>{benefit}</span>
+                  </div>
+                ))}
+
+                {plan.id === "standard" && (
+                  <div className="border-t border-slate-400/20 pt-2 text-[11px] opacity-60">
+                    Monthly transport access not included
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setSelectedPlan(plan.id);
+                  setError("");
+                  setMessage("");
+                }}
+                className="w-full rounded-xl px-3 py-2.5 text-[12px] font-semibold text-white"
+                style={{
+                  background:plan.gradient,
+                  boxShadow:"3px 3px 7px #b9c2d080"
+                }}
+              >
+                {selectedPlan === plan.id
+                  ? "Selected"
+                  : plan.id === "plus" &&
+                    membership?.plan_code === "standard" &&
+                    paid
+                    ? "Upgrade to Plus"
+                    : "Choose " + plan.name}
+              </button>
+            </div>
+          ))}
         </div>
 
-        <div className="mt-3 flex justify-between text-[13px]">
-          <span>Registration fee</span>
-          <strong>R0.00</strong>
-        </div>
+        {selectedPlan === "plus" && (
+          <div className={card}>
+            <h3 className="text-[14px] font-semibold text-[#82668f]">
+              RouteX Plus
+            </h3>
+            <p className="mt-2 text-[12px] leading-relaxed">
+              Browse monthly transport opportunities and submit offers.
+              Membership activation is required to unlock confirmed
+              customer contact details.
+            </p>
+            <p className="mt-2 text-[12px] font-medium">
+              Payment verification is required before customer contact is unlocked.
+            </p>
+          </div>
+        )}
       </div>
+)}
 
-      <div className={card}>
+      {(!pending || !agreement?.accepted) && (
+<div className={card}>
         <div className="flex items-center justify-between gap-3">
           <div>
             <h3 className="text-[14px] font-semibold">
@@ -329,20 +450,211 @@ export default function DriverMembershipPanel() {
           </div>
         )}
       </div>
+)}
 
       <div className={card}>
         <h3 className="text-[14px] font-semibold">
           Membership payment
         </h3>
 
-        {paid ? (
-          <p className="mt-3 text-[13px] font-semibold text-[#ff6846]">
-            Your membership payment has been verified.
+        {canUpgrade ? (
+          <div className="mt-4 space-y-3">
+            <div className="rounded-xl bg-[#82668f]/10 p-4">
+              <h4 className="text-[14px] font-semibold text-[#82668f]">
+                Upgrade to RouteX Plus
+              </h4>
+              <div className="mt-3 flex justify-between text-[12px]">
+                <span>RouteX Plus membership</span>
+                <strong>R{selectedFee.toFixed(2)}</strong>
+              </div>
+              <div className="mt-3 flex justify-between text-[12px]">
+                <span>Membership already paid</span>
+                <strong className="text-[#278e70]">
+                  -R{Number(membership.verified_amount).toFixed(2)}
+                </strong>
+              </div>
+              <div className="mt-3 flex items-center justify-between border-t border-slate-400/20 pt-3">
+                <span className="text-[12px]">Upgrade amount</span>
+                <strong className="text-[23px] text-[#82668f]">
+                  R{upgradeAmount.toFixed(2)}
+                </strong>
+              </div>
+              <p className="mt-3 text-[11px] opacity-70">
+                Your existing RouteX benefits remain active.
+                Plus benefits unlock after payment verification.
+              </p>
+            </div>
+            <button
+              className="w-full rounded-xl bg-[#65557f] px-4 py-3 text-[13px] font-semibold text-white disabled:opacity-40"
+              disabled={busy}
+              onClick={() => void action(async () => {
+                await api("/driver/membership/upgrade", {
+                  billing_month: selectedMonth
+                });
+                setMessage("Upgrade requested. Please pay the outstanding balance.");
+              })}
+            >
+              Upgrade for R{upgradeAmount.toFixed(2)}
+            </button>
+          </div>
+        ) : planChanged && (paid || pending) ? (
+          <p className="mt-3 text-[12px]">
+            {pending
+              ? "Please wait for your existing payment to be verified."
+              : "Paid membership changes are not available yet."}
           </p>
+        ) : paid ? (
+          <div className="mt-3 overflow-hidden rounded-2xl bg-gradient-to-br from-[#f7f8fc] via-[#e9edf5] to-[#dce3ef]"
+    style={{boxShadow:"5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"}}>
+
+    <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-[#233653] via-[#747395] to-[#b88089] p-4 text-white">
+      <div>
+        <h4 className="text-[15px] font-semibold">
+          {membership?.plan_code === "plus" ? "RouteX Plus" : "RouteX Membership"}
+        </h4>
+        <p className="mt-1 text-[12px] opacity-80">Membership active</p>
+      </div>
+      <span className="rounded-full bg-white/20 px-3 py-1.5 text-[11px] font-semibold">
+        Active
+      </span>
+    </div>
+
+    <div className="space-y-4 p-4 text-[#344152]">
+
+      <div className="flex items-center gap-3">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#d7eee4] text-[#278e70] shadow-md">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="m8 12 3 3 5-6"/>
+          </svg>
+        </span>
+        <div>
+          <p className="text-[13px] font-semibold text-[#278e70]">Payment verified</p>
+          <p className="text-[11px] opacity-70">Your membership is active.</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-4 text-[12px]">
+        <div>
+          <p className="opacity-70">Amount paid</p>
+          <p className="mt-1 font-semibold">R{Number(membership?.verified_amount ?? 0).toFixed(2)}</p>
+        </div>
+        <div>
+          <p className="opacity-70">Valid until</p>
+          <p className="mt-1 font-semibold">{formatDate(membership?.end_date)}</p>
+        </div>
+        <div>
+          <p className="opacity-70">Outstanding balance</p>
+          <p className="mt-1 font-semibold text-[#278e70]">R0.00</p>
+        </div>
+        <div>
+          <p className="opacity-70">Payment reference</p>
+          <p className="mt-1 break-all font-semibold">{membership?.invoice_reference}</p>
+        </div>
+      </div>
+
+      {membership?.plan_code === "standard" && overview.billing_enabled && (
+        <div className="border-t border-[#c6ccd5]/60 pt-4">
+          <button
+            type="button"
+            className={primary}
+            onClick={() => setSelectedPlan("plus")}
+          >
+            Upgrade to RouteX Plus
+          </button>
+          <p className="mt-2 text-center text-[11px] opacity-70">
+            Unlock monthly transport opportunities for R50 more.
+          </p>
+        </div>
+      )}
+    </div>
+  </div>
         ) : pending ? (
-          <p className="mt-3 text-[13px]">
-            Payment submitted. Awaiting bank verification.
+  <div className="mt-2 overflow-hidden rounded-2xl bg-gradient-to-br from-[#f7f8fc] via-[#e9edf5] to-[#dce3ef]"
+    style={{
+      boxShadow:"5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"
+    }}>
+
+    <div style={{
+      background:"linear-gradient(125deg,#233653 0%,#53658e 42%,#8d779e 76%,#bd7d88 100%)",
+      color:"#ffffff",
+      padding:"14px 16px"
+    }}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px] font-medium">
+          {membership.plan_code === "plus" ? "RouteX Plus" : "RouteX"} membership
+        </span>
+
+        <span className="rounded-full bg-white/20 px-3 py-1 text-[10px]">
+          Awaiting verification
+        </span>
+      </div>
+    </div>
+
+    <div className="space-y-3 p-4 text-[#233653]">
+
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+          style={{
+            background:"linear-gradient(145deg,#fff1e7,#f8d9c4)",
+            color:"#dc793b",
+            boxShadow:"4px 4px 9px #b9c2d080,-4px -4px 9px #ffffff90"
+          }}>
+          <svg width="22" height="22" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" strokeWidth="1.7"
+            strokeLinecap="round">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v5l3 2"/>
+          </svg>
+        </div>
+
+        <div>
+          <p className="text-[13px] font-semibold">
+            Payment confirmation received
           </p>
+          <p className="mt-1 text-[11px]">
+            Your payment is awaiting bank verification.
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 border-t border-[#c5cddd] pt-3">
+        <div>
+          <p className="text-[11px] font-semibold">
+            Amount awaiting verification
+          </p>
+          <p className="mt-1 text-[14px] font-medium text-[#dc793b]">
+            R{Number(membership.outstanding_balance ?? membership.fee_amount).toFixed(2)}
+          </p>
+        </div>
+
+        <div>
+          <p className="text-[11px] font-semibold">
+            Payment reference
+          </p>
+          <p className="mt-1 break-all text-[12px]">
+            {membership.invoice_reference}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex items-start gap-2 rounded-xl bg-[#d8ebe3] p-3 text-[#28694f]">
+        <svg className="shrink-0" width="18" height="18"
+          viewBox="0 0 24 24" fill="none"
+          stroke="currentColor" strokeWidth="1.7">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="m8 12 3 3 5-6"/>
+        </svg>
+
+        <p className="text-[11px] leading-relaxed">
+          No further action is required at this stage.
+          Your membership will activate once RouteX verifies
+          the payment received.
+        </p>
+      </div>
+
+    </div>
+  </div>
         ) : cancelled ? (
           <p className="mt-3 text-[13px]">
             This membership has been cancelled. Contact RouteX support.
@@ -355,108 +667,239 @@ export default function DriverMembershipPanel() {
           <p className="mt-3 text-[13px]">
             Accept your driver agreement before purchasing membership.
           </p>
-        ) : !membership ? (
+        ) : (!membership || planChanged) ? (
           <button
             className={primary + " mt-4"}
             disabled={busy}
             onClick={() => void action(async () => {
               await api("/driver/membership/request", {
                 billing_month: selectedMonth,
+                plan_code: selectedPlan,
               });
             })}
           >
-            Request membership
+            {planChanged ? "Change to " : "Request "}{selectedPlan === "plus" ? "RouteX Plus" : "RouteX"}
           </button>
         ) : (
-          <div className="mt-4 space-y-3">
-            <div className="flex justify-between text-[13px]">
-              <span>Amount</span>
-              <strong>R{fee.toFixed(2)}</strong>
-            </div>
+          
+<div className="mt-2 overflow-hidden rounded-2xl bg-gradient-to-br from-[#f7f8fc] via-[#e9edf5] to-[#dce3ef]"
+  style={{
+    boxShadow:"5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"
+  }}>
 
-            <div className="flex flex-wrap justify-between gap-2 text-[13px]">
-              <span>Payment reference</span>
-              <strong>{membership.invoice_reference}</strong>
-            </div>
+  <div style={{
+    background:"linear-gradient(125deg,#233653 0%,#53658e 42%,#8d779e 76%,#bd7d88 100%)",
+    color:"#ffffff",
+    padding:"14px 16px"
+  }}>
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-[11px] font-medium" style={{color:"#c5dce8"}}>
+        Membership details
+      </span>
+      <span className="rounded-full px-3 py-1 text-[10px]"
+        style={{background:"rgba(35,54,83,0.35)",color:"#ffffff"}}>
+        Awaiting payment
+      </span>
+    </div>
 
-            {overview.bank_details ? (
-              <div className="space-y-3 rounded-xl p-3 shadow-[inset_3px_3px_7px_#c6ccd5,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_7px_#15171c,inset_-3px_-3px_7px_#30343d]">
+    <div className="mt-3 flex items-center gap-4">
+      <div className="flex-1">
+        <div className="text-[10px]" style={{color:"#c5dce8"}}>
+          Selected membership
+        </div>
+        <div className="mt-1 text-[14px] font-medium">
+          {membership.plan_code === "plus" ? "RouteX Plus" : "RouteX"}
+        </div>
+      </div>
+      <div className="flex-1 text-right">
+        <div className="text-[10px]" style={{color:"#c5dce8"}}>
+          Amount payable
+        </div>
+        <div className="mt-1 text-[14px] font-medium">
+          R{fee.toFixed(2)}
+        </div>
+      </div>
+    </div>
+  </div>
 
-                <h4 className="text-[13px] font-semibold text-[#ff6846]">
-                  Business banking details
-                </h4>
+  <div className="p-4 text-[#233653]">
+    {overview.bank_details ? (
+      <>
+        <div className="mb-4 flex items-center gap-3 rounded-2xl p-3"
+          style={{
+            background:"linear-gradient(135deg,#e5eaf3,#f4f5f9)",
+            boxShadow:"4px 4px 9px #cbd0d8,-4px -4px 9px #ffffff"
+          }}>
 
-                {[
-                  ["Bank", overview.bank_details.bank_name],
-                  ["Account holder", overview.bank_details.account_holder],
-                  ["Account number", overview.bank_details.account_number],
-                  ["Account type", overview.bank_details.account_type],
-                  ["Branch code", overview.bank_details.branch_code],
-                  ["Payment reference", membership.invoice_reference],
-                ].map(([label, value]) => (
-                  <div key={label} className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                    <span className="opacity-70">{label}</span>
-                    <div className="flex items-center gap-2">
-                      <strong>{value}</strong>
-                      {["Account number", "Payment reference"].includes(label) && (
-                        <button
-                          type="button"
-                          className="rounded-lg px-2 py-1 text-[11px] font-semibold text-[#ff6846]"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(String(value));
-                              setMessage(`${label} copied.`);
-                            } catch {
-                              setError("Unable to copy. Please copy manually.");
-                            }
-                          }}
-                        >
-                          Copy
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full"
+            style={{
+              background:"linear-gradient(145deg,#eafaf2,#cce8dc)",
+              color:"#278e70"
+            }}>
+            <svg width="24" height="24" viewBox="0 0 24 24"
+              fill="none" stroke="currentColor" strokeWidth="1.6"
+              strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 9l9-6 9 6H3zM5 11v7m5-7v7m4-7v7m5-7v7M3 21h18"/>
+            </svg>
+          </div>
 
-                <p className="border-t border-slate-400/20 pt-3 text-[11px] leading-relaxed">
-                  Pay the exact membership amount using your unique
-                  payment reference. Your membership will be confirmed
-                  after bank verification.
-                </p>
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-medium text-[#53658e]">
+              BUSINESS BANK ACCOUNT
+            </p>
+            <p className="mt-1 text-[14px] font-semibold">
+              {overview.bank_details.bank_name}
+            </p>
+            <p className="mt-1 text-[11px] text-[#344360]">
+              {overview.bank_details.account_holder}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+          {[
+            {
+              label:"Account number",
+              value:overview.bank_details.account_number,
+              background:"linear-gradient(145deg,#f0f2ff,#d8dfff)",
+              color:"#5965c4",
+              path:"M3 5h18v14H3zM3 10h18M7 15h4",
+              copy:true
+            },
+            {
+              label:"Account type",
+              value:overview.bank_details.account_type,
+              background:"linear-gradient(145deg,#fff1e7,#f8d9c4)",
+              color:"#dc793b",
+              path:"M4 5h16v14H4zM4 9h16M8 15h8",
+              copy:false
+            },
+            {
+              label:"Branch code",
+              value:overview.bank_details.branch_code,
+              background:"linear-gradient(145deg,#eafaf2,#cce8dc)",
+              color:"#278e70",
+              path:"M3 9l9-6 9 6H3zM6 11v7m6-7v7m6-7v7M3 21h18",
+              copy:false
+            },
+            {
+              label:"Payment reference",
+              value:membership.invoice_reference,
+              background:"linear-gradient(145deg,#f7efff,#e5d4f3)",
+              color:"#9560bb",
+              path:"M10 3L6 21M18 3l-4 18M4 9h17M3 15h17",
+              copy:true
+            }
+          ].map(item => (
+            <div key={item.label} className="flex min-w-0 items-start gap-2">
+
+              <div className="shrink-0 rounded-full"
+                style={{
+                  width:34,height:34,
+                  background:item.background,
+                  color:item.color,
+                  boxShadow:"4px 4px 9px #b9c2d080,-4px -4px 9px #ffffff90",
+                  display:"grid",placeItems:"center"
+                }}>
+                <svg width="18" height="18" viewBox="0 0 24 24"
+                  fill="none" stroke="currentColor" strokeWidth="1.6"
+                  strokeLinecap="round" strokeLinejoin="round">
+                  <path d={item.path}/>
+                </svg>
               </div>
-            ) : (
-              <p className="rounded-xl bg-[#ff6846]/10 p-3 text-[12px]">
-                Business banking details are not available yet.
-                Please do not make a payment.
-              </p>
-            )}
 
-            <label className="block text-[12px] font-semibold">
-              Your EFT payment reference
-              <input
-                value={reference}
-                maxLength={120}
-                onChange={(e) => setReference(e.target.value)}
-                placeholder="Enter payment reference"
-                className="mt-2 w-full rounded-xl bg-transparent p-3 text-[13px] outline-none shadow-[inset_3px_3px_7px_#c6ccd5,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_7px_#15171c,inset_-3px_-3px_7px_#30343d]"
-              />
-            </label>
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold">
+                  {item.label}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <span className="break-all text-[12px] font-medium">
+                    {item.value}
+                  </span>
+                  {item.copy && (
+                    <button type="button"
+                      aria-label={"Copy " + item.label}
+                      title={"Copy " + item.label}
+                      className="rounded-md p-1 text-[#53658e]"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(String(item.value));
+                          setMessage(item.label + " copied.");
+                        } catch {
+                          setError("Unable to copy. Please copy manually.");
+                        }
+                      }}>
+                      <svg width="15" height="15" viewBox="0 0 24 24"
+                        fill="none" stroke="currentColor" strokeWidth="1.7">
+                        <rect x="8" y="8" width="12" height="12" rx="2"/>
+                        <path d="M16 8V4H4v12h4"/>
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
 
-            <button
-              className={primary}
-              disabled={busy || !reference.trim() || !overview.bank_details}
-              onClick={() => void action(async () => {
-                await api("/driver/membership/payment", {
-                  membership_id: membership.membership_id,
-                  amount: fee,
-                  payment_reference: reference.trim(),
-                });
-                setReference("");
-                setMessage("Payment submitted for verification.");
-              })}
-            >
-              Submit payment details
-            </button>
+        <div className="mt-4 flex items-start gap-2 border-t border-[#c5cddd] pt-3">
+          <svg className="shrink-0" width="18" height="18"
+            viewBox="0 0 24 24" fill="none"
+            stroke="#278e70" strokeWidth="1.7">
+            <path d="M12 3l8 4v5c0 5-8 9-8 9s-8-4-8-9V7l8-4zM8 12l3 3 5-6"/>
+          </svg>
+          <p className="text-[11px] leading-snug">
+            Pay the exact amount using your unique reference.
+            Membership activates after bank verification.
+          </p>
+        </div>
+      </>
+    ) : (
+      <p className="text-[12px] font-medium text-red-600">
+        Banking details are unavailable. Please do not make a payment.
+      </p>
+    )}
+
+    <label className="mt-4 flex cursor-pointer items-start gap-2">
+      <input
+        type="checkbox"
+        checked={paymentConfirmed}
+        onChange={(e) => setPaymentConfirmed(e.target.checked)}
+        className="mt-0.5 h-4 w-4 shrink-0 accent-[#278e70]"
+      />
+      <span className="text-[12px] font-medium">
+        I have paid the full amount using my unique payment reference.
+      </span>
+    </label>
+
+    <button
+      type="button"
+      className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl px-3 py-3 text-[12px] font-medium transition-all active:scale-[0.98] disabled:opacity-50"
+      style={{
+        background:"linear-gradient(145deg,#e7f7ed,#c9e7d6)",
+        color:"#16834b",
+        boxShadow:"4px 4px 9px #b9c2d080,-4px -4px 9px #ffffff90"
+      }}
+      disabled={busy || !paymentConfirmed || !overview.bank_details}
+      onClick={() => void action(async () => {
+        await api("/driver/membership/payment", {
+          membership_id:membership.membership_id,
+          amount:fee,
+          payment_reference:membership.invoice_reference
+        });
+        setPaymentConfirmed(false);
+        setMessage("Payment submitted for verification.");
+      })}
+    >
+      <svg width="19" height="19" viewBox="0 0 24 24"
+        fill="none" stroke="currentColor" strokeWidth="1.7"
+        strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="m8 12 3 3 5-6"/>
+      </svg>
+      I have made my payment
+    </button>
+  </div>
           </div>
         )}
       </div>
@@ -476,8 +919,8 @@ export default function DriverMembershipPanel() {
               View your membership payments
             </p>
           </div>
-          <span className="text-[12px] font-semibold text-[#ff6846]">
-            {showHistory ? "Hide" : "View"}
+          <span className="text-[12px] font-semibold text-[#5965c4]">
+{showHistory ? "Hide" : "View"}
           </span>
         </button>
 
@@ -493,57 +936,123 @@ export default function DriverMembershipPanel() {
               </p>
             ) : (
               paymentHistory.map((payment) => (
-                <div
-                  key={payment.payment_id}
-                  className="rounded-xl p-3 shadow-[inset_3px_3px_7px_#c6ccd5,inset_-3px_-3px_7px_#ffffff] dark:shadow-[inset_3px_3px_7px_#15171c,inset_-3px_-3px_7px_#30343d]"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <strong className="text-[13px]">
-                      {formatMonth(payment.billing_month)}
-                    </strong>
-                    <strong className="text-[15px] text-[#ff6846]">
-                      R{Number(payment.amount).toFixed(2)}
-                    </strong>
-                  </div>
+  <div
+    key={payment.payment_id}
+    className="overflow-hidden rounded-2xl bg-gradient-to-br from-[#f7f8fc] via-[#e9edf5] to-[#dce3ef]"
+    style={{
+      boxShadow:"5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"
+    }}
+  >
+    <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-[#233653] via-[#747395] to-[#b88089] px-4 py-3 text-white">
+      <strong className="text-[13px]">
+        {formatMonth(payment.billing_month)}
+      </strong>
+      <strong className="text-[14px]">
+        R{Number(payment.amount).toFixed(2)}
+      </strong>
+    </div>
 
-                  <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="opacity-70">
-                      {formatDate(payment.submitted_at)}
-                    </span>
-                    <span className={`rounded-full px-2 py-1 font-semibold ${
-                      payment.status === "rejected"
-                        ? "bg-red-500/10 text-red-500"
-                        : "bg-[#ff6846]/10 text-[#ff6846]"
-                    }`}>
-                      {payment.status === "verified"
-                        ? "Verified"
-                        : payment.status === "rejected"
-                          ? "Rejected"
-                          : "Awaiting verification"}
-                    </span>
-                  </div>
+    <div className="space-y-4 p-4 text-[#344152]">
 
-                  <p className="mt-2 break-all text-[11px] opacity-70">
-                    Reference: {payment.payment_reference || "-"}
-                  </p>
+      <div className="flex items-center gap-3">
+        <span className={
+          "grid h-9 w-9 shrink-0 place-items-center rounded-xl shadow-md " +
+          (payment.status === "verified"
+            ? "bg-[#d7eee4] text-[#278e70]"
+            : payment.status === "rejected"
+              ? "bg-[#f4dada] text-[#c94c4c]"
+              : "bg-[#f8e5d3] text-[#dc793b]")
+        }>
+          <svg width="20" height="20" viewBox="0 0 24 24"
+            fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            {payment.status === "verified" ? (
+              <path d="m8 12 3 3 5-6"/>
+            ) : payment.status === "rejected" ? (
+              <path d="m9 9 6 6m0-6-6 6"/>
+            ) : (
+              <path d="M12 7v5l3 2"/>
+            )}
+          </svg>
+        </span>
 
-                  {payment.rejection_reason && (
-                    <p className="mt-2 text-[11px] text-red-500">
-                      {payment.rejection_reason}
-                    </p>
-                  )}
-                </div>
-              ))
+        <div>
+          <p className={
+            "text-[13px] font-semibold " +
+            (payment.status === "verified"
+              ? "text-[#278e70]"
+              : payment.status === "rejected"
+                ? "text-[#c94c4c]"
+                : "text-[#dc793b]")
+          }>
+            {payment.status === "verified"
+              ? "Payment verified"
+              : payment.status === "rejected"
+                ? "Payment rejected"
+                : "Awaiting verification"}
+          </p>
+          <p className="text-[11px] opacity-70">
+            Membership payment
+          </p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+
+        <div className="flex items-center gap-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#dce3f7] text-[#5965c4] shadow-md">
+            <svg width="18" height="18" viewBox="0 0 24 24"
+              fill="none" stroke="currentColor" strokeWidth="1.8">
+              <rect x="3" y="5" width="18" height="16" rx="3"/>
+              <path d="M7 3v4m10-4v4M3 10h18"/>
+            </svg>
+          </span>
+          <div>
+            <p className="text-[11px] opacity-70">Submitted on</p>
+            <p className="text-[12px] font-semibold">
+              {formatDate(payment.submitted_at)}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#e5d8f3] text-[#9560bb] shadow-md">
+            <svg width="18" height="18" viewBox="0 0 24 24"
+              fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17"/>
+            </svg>
+          </span>
+          <div className="min-w-0">
+            <p className="text-[11px] opacity-70">Reference</p>
+            <p className="break-all text-[12px] font-semibold">
+              {payment.payment_reference || "-"}
+            </p>
+          </div>
+        </div>
+
+      </div>
+
+      {payment.rejection_reason && (
+        <div className="rounded-xl bg-red-500/10 p-3 text-[12px] text-[#c94c4c]">
+          <p className="font-semibold">Rejection reason</p>
+          <p className="mt-1">{payment.rejection_reason}</p>
+        </div>
+      )}
+
+    </div>
+  </div>
+))
             )}
           </div>
         )}
       </div>
-<div className={card}>
+<div className={card} hidden={pending || paid}>
         <h3 className="text-[14px] font-semibold">
           Your membership supports
         </h3>
 
-        <div className="mt-3 space-y-3 text-[13px]">
+        <div className="mt-2 grid grid-cols-1 gap-2 text-[12px] sm:grid-cols-2">
           {[
             "Platform hosting and running costs",
             "Live tracking and booking services",
@@ -551,7 +1060,7 @@ export default function DriverMembershipPanel() {
             "Future improvements and platform growth",
           ].map((item) => (
             <div key={item} className="flex items-center gap-3">
-              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#ff6846]/10 font-bold text-[#ff6846]">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-[9px] bg-[#e5d8f3] font-bold text-[#9560bb] shadow-[2px_2px_5px_#c6ccd5,-2px_-2px_5px_#ffffff] dark:shadow-none">
                 +
               </span>
               {item}
@@ -559,7 +1068,7 @@ export default function DriverMembershipPanel() {
           ))}
         </div>
 
-
+        
       </div>
 
       {error && (

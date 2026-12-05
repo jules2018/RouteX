@@ -2852,6 +2852,17 @@ app.use("/admin", requireRouteXAdmin);
 
 const registerDriverMembershipRoutes = require("./driverMembership");
 
+const registerMonthlyTransportAccessRoutes = require("./monthlyTransportAccess");
+
+registerMonthlyTransportAccessRoutes(
+  app,
+  pool,
+  authenticateDriver,
+  requireRouteXAdmin,
+  authenticateFarePassenger
+);
+
+
 registerDriverMembershipRoutes(
   app,
   pool,
@@ -10680,7 +10691,12 @@ if (!monthlyRateLimitSecret) {
   console.warn("MONTHLY_RATE_LIMIT_SECRET is not configured");
 }
 
-app.post("/monthly-transport/interests", async (req, res) => {
+app.post("/monthly-transport/interests", (req, res, next) => {
+  if (req.headers.authorization) {
+    return authenticateFarePassenger(req, res, next);
+  }
+  next();
+}, async (req, res) => {
   try {
     // Persistent rate limiting: 5 attempts per hour per IP
 if (!monthlyRateLimitSecret) {
@@ -10718,7 +10734,11 @@ if (rateLimitResult.rows[0]?.allowed !== true) {
       passenger_count,
       whatsapp_number,
     whatsapp_consent,
-    preferred_start_date
+    preferred_start_date,
+    schedule_type = "fixed",
+    shift_schedules = [],
+    roster_frequency = null,
+    schedule_notes = null
     } = req.body || {};
 
     const validTime = (value) =>
@@ -10781,7 +10801,71 @@ const validStartDate = (value) => {
       });
     }
 
-    // Normalise South African WhatsApp numbers
+        const validShiftDays = (value) =>
+      Array.isArray(value) &&
+      value.length >= 1 &&
+      value.length <= 7 &&
+      value.every(day =>
+        Number.isInteger(day) && day >= 1 && day <= 7
+      ) &&
+      new Set(value).size === value.length;
+
+    const validShiftSchedules =
+      Array.isArray(shift_schedules) &&
+      shift_schedules.length <= 14 &&
+      shift_schedules.every(shift =>
+        shift &&
+        typeof shift.name === "string" &&
+        shift.name.trim().length >= 1 &&
+        shift.name.trim().length <= 80 &&
+        validTime(shift.departure_time) &&
+        validShiftDays(shift.operating_days) &&
+        typeof shift.return_next_day === "boolean" &&
+        (
+          needs_return
+            ? validTime(shift.return_time)
+            : shift.return_time === null &&
+              shift.return_next_day === false
+        ) &&
+        (
+          !needs_return ||
+          shift.return_next_day ||
+          shift.return_time > shift.departure_time
+        )
+      );
+
+    if (
+      !["fixed", "shift", "rotating"].includes(schedule_type) ||
+      !validShiftSchedules ||
+      (schedule_type === "fixed" && shift_schedules.length !== 0) ||
+      (schedule_type !== "fixed" && shift_schedules.length === 0) ||
+      (
+        schedule_type === "rotating" &&
+        !["weekly", "fortnightly", "monthly", "irregular"]
+          .includes(roster_frequency)
+      ) ||
+      (
+        schedule_notes !== null &&
+        (
+          typeof schedule_notes !== "string" ||
+          schedule_notes.length > 500
+        )
+      )
+    ) {
+      return res.status(400).json({
+        error: "Please check your shift schedule and travel days."
+      });
+    }
+
+    const cleanShifts = shift_schedules.map(shift => ({
+      name: shift.name.trim(),
+      departure_time: shift.departure_time,
+      return_time: needs_return ? shift.return_time : null,
+      return_next_day: needs_return && shift.return_next_day,
+      operating_days: [...shift.operating_days].sort((a,b) => a-b)
+    }));
+
+// Normalise South African WhatsApp numbers
     let phone = String(whatsapp_number || "").replace(/\D/g, "");
 
     if (phone.startsWith("0") && phone.length === 10) {
@@ -10808,9 +10892,16 @@ const validStartDate = (value) => {
         passenger_count,
        whatsapp_number,
         whatsapp_consent,
-        preferred_start_date
+        preferred_start_date,
+        schedule_type,
+        shift_schedules,
+        roster_frequency,
+        schedule_notes,
+        passenger_id,
+        transport_month,
+        publication_consent_at
       )
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16,date_trunc('month',$11::date::timestamp)::date,CASE WHEN $17::boolean THEN now() ELSE NULL END)
       RETURNING id
       `,
       [
@@ -10825,6 +10916,12 @@ const validStartDate = (value) => {
         phone,
         true,
         preferred_start_date || null,
+        schedule_type,
+        JSON.stringify(cleanShifts),
+        schedule_type === "rotating" ? roster_frequency : null,
+        schedule_notes ? schedule_notes.trim() : null,
+        req.farePassengerId || null,
+        req.body?.publication_consent === true,
               ]
     );
 
@@ -10844,6 +10941,202 @@ const validStartDate = (value) => {
     });
   }
 });
+
+
+
+app.get("/passenger/monthly-transport/offers",
+    authenticateFarePassenger,
+    async (req,res) => {
+        try {
+            res.set("Cache-Control","no-store");
+
+            const result = await pool.query(`
+                SELECT
+                    o.id,
+                    o.interest_id,
+                    o.driver_id,
+                    d.full_name AS driver_name,
+                    d.profile_image AS driver_photo,
+                    d.vehicle_type,
+                    d.vehicle_color,
+                    o.monthly_fare,
+                    o.driver_message,
+                    o.status,
+                    o.updated_at::text AS offer_version,
+                    COALESCE(
+                        o.proposed_start_date,
+                        i.preferred_start_date
+                    )::text AS start_date
+                FROM public.monthly_transport_offers o
+                JOIN public.monthly_transport_interests i
+                    ON i.id = o.interest_id
+                JOIN public.drivers d
+                    ON d.id = o.driver_id
+                JOIN public.monthly_transport_publications p
+                    ON p.interest_id = i.id
+                JOIN public.monthly_transport_driver_eligibility e
+                    ON e.driver_id = o.driver_id
+                JOIN public.monthly_transport_access_memberships m
+                    ON m.driver_id = o.driver_id
+                JOIN public.monthly_transport_access_settings s
+                    ON s.id = 1
+                WHERE i.passenger_id = $1
+                    AND o.status='pending'
+    AND o.driver_confirmed_at IS NOT NULL
+    AND o.driver_contact_sharing_consented_at IS NOT NULL
+                    AND p.status = 'published'
+                    AND p.customer_confirmed_at IS NOT NULL
+                    AND (e.eligibility_status = 'Eligible'
+    OR (
+        FALSE
+        AND e.driver_id = 30
+        AND e.approval_status = 'test_approved'
+        AND i.id = 14
+        AND i.passenger_id = 159
+    ))
+                    AND e.passenger_capacity >= i.passenger_count
+                    AND m.status IN ('pending','active','grace')
+                    AND m.agreement_accepted_at IS NOT NULL
+                    AND m.agreement_version = '2.0'
+                    AND s.enabled = true
+                    AND s.enforcement_enabled = false
+                    AND COALESCE(
+                        o.proposed_start_date,
+                        i.preferred_start_date
+                    ) >= (now() AT TIME ZONE 'Africa/Johannesburg')::date
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM public.monthly_transport_assignments a
+                        WHERE a.interest_id = i.id
+                        AND a.status IN ('confirmed','active','paused')
+                    )
+                ORDER BY o.monthly_fare ASC, o.id ASC
+            `, [req.farePassengerId]);
+
+            return res.json({offers:result.rows});
+
+        } catch(error) {
+            console.error("PASSENGER MONTHLY OFFERS:",error);
+            return res.status(500).json({
+                error:"Unable to load driver offers."
+            });
+        }
+    }
+);
+
+app.get("/passenger/monthly-transport/requests",
+  authenticateFarePassenger,
+  async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+
+      const result = await pool.query(
+        `
+        SELECT
+          i.id,
+          i.transport_type,
+          i.pickup_area,
+          i.destination,
+          i.departure_time,
+          i.return_time,
+          i.needs_return,
+          i.operating_days,
+          i.passenger_count,
+          i.schedule_type,
+          i.shift_schedules,
+          i.roster_frequency,
+          i.preferred_start_date::text AS preferred_start_date,
+          i.transport_month::text AS transport_month,
+          i.created_at,
+          CASE
+            WHEN a.id IS NOT NULL THEN a.status
+            WHEN p.status = 'published' THEN 'awaiting_offers'
+            WHEN p.status = 'paused' THEN 'paused'
+            WHEN p.status = 'closed' THEN 'closed'
+            ELSE 'pending_approval'
+          END AS request_status,
+          a.agreed_monthly_fare,
+          a.start_date AS agreed_start_date,
+          a.driver_name,
+          a.driver_photo,
+          a.driver_phone,
+          a.vehicle_type,
+          a.vehicle_color,
+          (
+            SELECT COUNT(*)::integer
+            FROM public.monthly_transport_offers o
+            JOIN public.monthly_transport_driver_eligibility e
+              ON e.driver_id = o.driver_id
+            JOIN public.monthly_transport_access_memberships m
+              ON m.driver_id = o.driver_id
+            JOIN public.monthly_transport_access_settings s
+              ON s.id = 1
+            WHERE o.interest_id = i.id
+              AND o.status = 'pending'
+              AND o.driver_confirmed_at IS NOT NULL
+              AND o.driver_contact_sharing_consented_at IS NOT NULL
+              AND p.status = 'published'
+              AND p.customer_confirmed_at IS NOT NULL
+              AND (e.eligibility_status = 'Eligible'
+    OR (
+        FALSE
+        AND e.driver_id = 30
+        AND e.approval_status = 'test_approved'
+        AND i.id = 14
+        AND i.passenger_id = 159
+    ))
+              AND e.passenger_capacity >= i.passenger_count
+              AND m.status IN ('pending','active','grace')
+              AND m.agreement_accepted_at IS NOT NULL
+              AND m.agreement_version = '2.0'
+              AND s.enabled = true
+              AND s.enforcement_enabled = false
+              AND COALESCE(o.proposed_start_date,i.preferred_start_date)
+                >= (now() AT TIME ZONE 'Africa/Johannesburg')::date
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public.monthly_transport_assignments ma
+                WHERE ma.interest_id = i.id
+                  AND ma.status IN ('confirmed','active','paused')
+              )
+          ) AS offer_count
+        FROM public.monthly_transport_interests i
+        LEFT JOIN public.monthly_transport_publications p
+          ON p.interest_id = i.id
+        LEFT JOIN LATERAL (
+          SELECT
+            ma.id,
+            ma.status,
+            ma.agreed_monthly_fare,
+            ma.start_date::text AS start_date,
+            d.full_name AS driver_name,
+            d.profile_image AS driver_photo,
+            NULL::text AS driver_phone,
+            d.vehicle_type,
+            d.vehicle_color
+          FROM public.monthly_transport_assignments ma
+          LEFT JOIN public.drivers d
+            ON d.id = ma.driver_id
+          WHERE ma.interest_id = i.id
+          ORDER BY ma.id DESC
+          LIMIT 1
+        ) a ON true
+        WHERE i.passenger_id = $1
+        ORDER BY i.created_at DESC
+        `,
+        [req.farePassengerId]
+      );
+
+      return res.json({ requests: result.rows });
+
+    } catch (error) {
+      console.error("PASSENGER MONTHLY REQUESTS:", error);
+      return res.status(500).json({
+        error: "Unable to load monthly transport requests."
+      });
+    }
+  }
+);
 
 app.get("/monthly-transport/my-routes", authenticateDriver, async (req, res) => {
   try {

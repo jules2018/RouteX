@@ -1,5 +1,8 @@
 "use client";
 
+import MonthlyTransportPage from "../monthly-transport/page";
+import MonthlyTransportRequests from "./MonthlyTransportRequests";
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -69,7 +72,8 @@ export default function PassengerPortalPage() {
   const [packageDeliveries, setPackageDeliveries] = useState<any[]>([]);
   const [packageError, setPackageError] = useState("");
   const [showPackageHistory, setShowPackageHistory] = useState(true);
-  const [portalView, setPortalView] = useState<"dashboard" | "rides" | "deliveries">("dashboard");
+  const [portalView, setPortalView] = useState<"dashboard" | "rides" | "deliveries" | "monthly">("dashboard");
+  const [monthlyFormOpen, setMonthlyFormOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [portalDark, setPortalDark] = useState(false);
   const [packagePins, setPackagePins] = useState<Record<string, string>>({});
@@ -135,7 +139,7 @@ export default function PassengerPortalPage() {
     router.replace("/passenger-login");
   };
 
-  const changePortalView = (view: "dashboard" | "rides" | "deliveries") => {
+  const changePortalView = (view: "dashboard" | "rides" | "deliveries" | "monthly") => {
     setPortalView(view);
     setSidebarOpen(false);
     setShowCompletedTrips(view === "rides");
@@ -946,6 +950,12 @@ export default function PassengerPortalPage() {
             </button>
           </div>
           <nav className="space-y-1" aria-label="Passenger portal sections">
+    <button type="button" className="rx-menu-link"
+      aria-current={portalView === "monthly" ? "page" : undefined}
+      onClick={() => changePortalView("monthly")}>
+      <span>Monthly Transport</span>
+    </button>
+
             <button type="button" className="rx-menu-link" aria-current={portalView === "dashboard" ? "page" : undefined} onClick={() => changePortalView("dashboard")}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z"/><path d="M9 21v-9h6v9"/></svg><span>Dashboard</span>
             </button>
@@ -1948,7 +1958,23 @@ export default function PassengerPortalPage() {
         )}
 
         </>}
-        {portalView === "rides" && <>
+        
+{portalView === "monthly" && (
+  <section className="mx-auto w-full max-w-5xl p-4">
+    <button type="button"
+      className="rx-surface mb-4 rounded-xl px-5 py-3"
+      onClick={() => setMonthlyFormOpen(!monthlyFormOpen)}>
+      {monthlyFormOpen ? "Back to my requests" : "New transport request"}
+    </button>
+    {monthlyFormOpen ? (
+      <MonthlyTransportPage />
+    ) : (
+      <MonthlyTransportRequests apiUrl={API_URL} />
+    )}
+  </section>
+)}
+
+{portalView === "rides" && <>
         <section className="mt-9">
           <div>
             <p className="text-[9px] font-semibold uppercase tracking-[0.16em] text-[#8f9298] dark:text-[#aeb1bd]">
