@@ -950,11 +950,7 @@ export default function PassengerPortalPage() {
             </button>
           </div>
           <nav className="space-y-1" aria-label="Passenger portal sections">
-    <button type="button" className="rx-menu-link"
-      aria-current={portalView === "monthly" ? "page" : undefined}
-      onClick={() => changePortalView("monthly")}>
-      <span>Monthly Transport</span>
-    </button>
+    
 
             <button type="button" className="rx-menu-link" aria-current={portalView === "dashboard" ? "page" : undefined} onClick={() => changePortalView("dashboard")}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z"/><path d="M9 21v-9h6v9"/></svg><span>Dashboard</span>
@@ -964,6 +960,15 @@ export default function PassengerPortalPage() {
             </button>
             <button type="button" className="rx-menu-link" aria-current={portalView === "deliveries" ? "page" : undefined} onClick={() => changePortalView("deliveries")}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 7 9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/></svg><span>Completed deliveries</span>
+            </button>
+            <button type="button" className="rx-menu-link"
+              aria-current={portalView === "monthly" ? "page" : undefined}
+              onClick={() => changePortalView("monthly")}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="16" rx="2"/>
+                <path d="M7 3v4M17 3v4M3 10h18M7 14h2M12 14h2M7 17h2M12 17h2"/>
+              </svg>
+              <span>Monthly Transport</span>
             </button>
             <button type="button" className="rx-menu-link" onClick={() => {setSidebarOpen(false);document.getElementById("routex-profile-photo")?.click();}}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg><span>My profile</span>
