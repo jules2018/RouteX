@@ -22,11 +22,21 @@ const headers = (token: string) => ({ Authorization: `Bearer ${token}`, "Content
 const MIN_OFFER = 20;
 const MAX_OFFER = 10000;
 const OFFER_STEP = 5;
-const clampOffer = (value: number) => Math.min(MAX_OFFER, Math.max(MIN_OFFER, Math.round(value / OFFER_STEP) * OFFER_STEP));
+const XL_MIN_OFFER = 100;
+
+const minimumOffer = (category?: string | null) =>
+  category === "xl" ? XL_MIN_OFFER : MIN_OFFER;
+
+const clampOffer = (value: number, minimum = MIN_OFFER) =>
+  Math.min(MAX_OFFER, Math.max(minimum, Math.round(value / OFFER_STEP) * OFFER_STEP));
 
 export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { stops?: RouteXStop[]; passengerCount?: number; suggestedFare: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
-  const [amount, setAmount] = useState(() => clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : MIN_OFFER));
+  const initialMinimum = minimumOffer(Number(passengerCount) >= 5 ? "xl" : "normal");
+  const [amount, setAmount] = useState(() => clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : initialMinimum, initialMinimum));
   const [request, setRequest] = useState<FareRequest | null>(null);
+  const activeMinimum = request?.status === "open"
+    ? minimumOffer(request.ride_category)
+    : initialMinimum;
   const trackedRequestId = useRef<number | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,14 +51,14 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
 
   useEffect(() => {
     if (request?.status === "open") {
-      setAmount(clampOffer(Number(request.passenger_offer)));
+      setAmount(clampOffer(Number(request.passenger_offer), activeMinimum));
       return;
     }
 
     setAmount(clampOffer(
-      Number.isFinite(suggestedFare) ? suggestedFare : MIN_OFFER
+      Number.isFinite(suggestedFare) ? suggestedFare : activeMinimum, activeMinimum
     ));
-  }, [suggestedFare, request?.id, request?.status, request?.passenger_offer]);
+  }, [suggestedFare, request?.id, request?.status, request?.passenger_offer, activeMinimum]);
   useEffect(() => {
     let active = true;
     const refresh = async () => {
@@ -209,8 +219,8 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
       return;
     }
     setError("");
-    if (!Number.isFinite(amount) || amount < MIN_OFFER || amount > MAX_OFFER) {
-      setError("Choose an offer between R20 and R10,000."); return;
+    if (!Number.isFinite(amount) || amount < activeMinimum || amount > MAX_OFFER) {
+      setError(`Choose an offer between R${activeMinimum} and R10,000.`); return;
     }
     const t = token(); if (!t) { setError("Please sign in again."); return; }
     setBusy(true);
@@ -230,6 +240,10 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
 
   async function reviseOffer() {
     if (!request || revising || cancelling || confirmingOfferId !== null) return;
+    if (!Number.isFinite(amount) || amount < activeMinimum || amount > MAX_OFFER) {
+      setError(`Choose an offer between R${activeMinimum} and R10,000.`);
+      return;
+    }
     if (amount === Number(request.passenger_offer) && request.expected_loyalty_discount != null && Number(request.expected_loyalty_discount) === expectedDiscount) { setError('Choose a different fare first.'); return; }
     const t=token(); if (!t) { setError('Please sign in again.'); return; }
     setRevising(true);setError('');
@@ -380,7 +394,7 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
               <span className="rounded-full bg-[#e9edf5] px-3 py-1.5 text-[9px] font-bold uppercase tracking-wider text-[#e95432] shadow-[3px_3px_8px_#c7cfdb,-3px_-3px_8px_#ffffff] dark:bg-[#29364b] dark:shadow-none">Your price</span>
             </div>
             <div className="grid grid-cols-[58px_minmax(0,1fr)_58px] items-center gap-3">
-              <button type="button" aria-label="Decrease revised fare" disabled={revising || amount<=MIN_OFFER} onClick={()=>setAmount(v=>Math.max(MIN_OFFER,v-5))} className="flex h-[58px] items-center justify-center rounded-[19px] bg-[#e9edf5] text-[27px] font-semibold text-[#263750] shadow-[6px_6px_13px_#c4cdda,-6px_-6px_13px_#ffffff] transition active:scale-95 active:shadow-[inset_4px_4px_9px_#c4cdda,inset_-4px_-4px_9px_#ffffff] disabled:opacity-40 dark:bg-[#29364b] dark:text-white dark:shadow-[5px_5px_12px_#151d2c,-5px_-5px_12px_#394a64]">−</button>
+              <button type="button" aria-label="Decrease revised fare" disabled={revising || amount<=activeMinimum} onClick={()=>setAmount(v=>Math.max(activeMinimum,v-5))} className="flex h-[58px] items-center justify-center rounded-[19px] bg-[#e9edf5] text-[27px] font-semibold text-[#263750] shadow-[6px_6px_13px_#c4cdda,-6px_-6px_13px_#ffffff] transition active:scale-95 active:shadow-[inset_4px_4px_9px_#c4cdda,inset_-4px_-4px_9px_#ffffff] disabled:opacity-40 dark:bg-[#29364b] dark:text-white dark:shadow-[5px_5px_12px_#151d2c,-5px_-5px_12px_#394a64]">−</button>
               <div aria-live="polite" aria-label={`Revised fare R${amount.toFixed(2)}`} className="flex h-[64px] min-w-0 items-center justify-center rounded-[20px] bg-[#e1e6ef] px-1 text-[23px] font-extrabold tracking-tight text-[#263750] tabular-nums shadow-[inset_5px_5px_11px_#c2cad6,inset_-5px_-5px_11px_#ffffff] dark:bg-[#1e293a] dark:text-white dark:shadow-[inset_5px_5px_11px_#111827,inset_-5px_-5px_11px_#35445c]">R{amount.toFixed(2)}</div>
               <button type="button" aria-label="Increase revised fare" disabled={revising || amount>=MAX_OFFER} onClick={()=>setAmount(v=>Math.min(MAX_OFFER,v+5))} className="flex h-[58px] items-center justify-center rounded-[19px] bg-[#e9edf5] text-[27px] font-semibold text-[#263750] shadow-[6px_6px_13px_#c4cdda,-6px_-6px_13px_#ffffff] transition active:scale-95 active:shadow-[inset_4px_4px_9px_#c4cdda,inset_-4px_-4px_9px_#ffffff] disabled:opacity-40 dark:bg-[#29364b] dark:text-white dark:shadow-[5px_5px_12px_#151d2c,-5px_-5px_12px_#394a64]">+</button>
             </div>
@@ -527,8 +541,8 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
         <button
           type="button"
           aria-label="Decrease offer by R5"
-          disabled={busy || !quoteToken || amount <= MIN_OFFER}
-          onClick={() => setAmount(v => Math.max(MIN_OFFER, v - OFFER_STEP))}
+          disabled={busy || !quoteToken || amount <= activeMinimum}
+          onClick={() => setAmount(v => Math.max(activeMinimum, v - OFFER_STEP))}
           className="flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] text-[20px] font-bold text-[#202c40] shadow-[5px_5px_9px_#bcc5d3,-5px_-5px_9px_#ffffff] transition active:scale-95 active:shadow-[inset_3px_3px_6px_#bcc5d3,inset_-3px_-3px_6px_#ffffff] disabled:opacity-40 dark:bg-[#242b39] dark:text-white dark:shadow-[4px_4px_10px_rgba(0,0,0,0.09),-4px_-4px_10px_rgba(48,51,61,0.85)]"
         >−</button>
         <div aria-live="polite" aria-label={`Your offer R${amount.toFixed(2)}`} className="flex h-12 min-w-0 items-center justify-center rounded-[13px] bg-[#263750] px-3 text-[20px] font-semibold text-white tabular-nums">
@@ -670,8 +684,8 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
     }
 
     setError(""); const token = localStorage.getItem("driverToken"); if (!token) { setError("Sign in again."); return; }
-    const fare = response === "counter" ? (counter[id] ?? clampOffer(passengerOffer)) : passengerOffer;
-    if (response === "counter" && (!Number.isFinite(fare) || fare < 20 || fare > 10000 || Math.round(fare * 100) !== fare * 100)) { setError("Enter a valid counteroffer (R20–R10,000)."); return; }
+    const fare = response === "counter" ? (counter[id] ?? clampOffer(passengerOffer, minimumOffer(routeRequest.ride_category))) : passengerOffer;
+    if (response === "counter" && (!Number.isFinite(fare) || fare < minimumOffer(routeRequest.ride_category) || fare > 10000 || Math.round(fare * 100) !== fare * 100)) { setError(`Enter a valid counteroffer (R${minimumOffer(routeRequest.ride_category)} to R10,000).`); return; }
     setBusy(id);
     try {
       const r = await fetch(`${API_URL}/driver/regional-fare-requests/${id}/respond`, { method: "POST", headers: headers(token), body: JSON.stringify({ response, offered_fare: fare, acknowledged_stops: acknowledgedStops }) });
@@ -765,12 +779,12 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
       </div>
       <p className="mb-1 mt-3 text-[10px] font-bold uppercase tracking-[0.12em] text-[#59677d] dark:text-white/70">Your counteroffer</p>
       <div className="grid w-full grid-cols-[42px_minmax(0,1fr)_42px] gap-2">
-        <button type="button" aria-label="Decrease counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer))) <= MIN_OFFER} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.max(MIN_OFFER, (old[r.id] ?? clampOffer(Number(r.passenger_offer))) - OFFER_STEP) }))} className="h-10 rounded-[13px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-none">−</button>
-        <div className="flex h-10 items-center justify-center rounded-[13px] bg-[#263750] text-xl font-semibold tabular-nums text-white shadow-[inset_3px_3px_7px_#17263d,inset_-2px_-2px_6px_#3c506d]">R{(counter[r.id] ?? clampOffer(Number(r.passenger_offer))).toFixed(2)}</div>
-        <button type="button" aria-label="Increase counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer))) >= MAX_OFFER} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.min(MAX_OFFER, (old[r.id] ?? clampOffer(Number(r.passenger_offer))) + OFFER_STEP) }))} className="h-10 rounded-[13px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-none">+</button>
+        <button type="button" aria-label="Decrease counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) <= minimumOffer(r.ride_category)} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.max(minimumOffer(r.ride_category), (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) - OFFER_STEP) }))} className="h-10 rounded-[13px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-none">−</button>
+        <div className="flex h-10 items-center justify-center rounded-[13px] bg-[#263750] text-xl font-semibold tabular-nums text-white shadow-[inset_3px_3px_7px_#17263d,inset_-2px_-2px_6px_#3c506d]">R{(counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))).toFixed(2)}</div>
+        <button type="button" aria-label="Increase counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) >= MAX_OFFER} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.min(MAX_OFFER, (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) + OFFER_STEP) }))} className="h-10 rounded-[13px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-none">+</button>
       </div>
       <div className="mt-2">
-        <button disabled={busy === r.id} onClick={() => respond(r.id, "counter", counter[r.id] ?? clampOffer(Number(r.passenger_offer)))} className="w-full rounded-[14px] bg-[#ff6846] px-3 py-2.5 font-semibold text-white shadow-[4px_5px_12px_rgba(255,104,70,.24)] transition active:scale-[.99] disabled:opacity-50">Send counteroffer</button>
+        <button disabled={busy === r.id} onClick={() => respond(r.id, "counter", counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category)))} className="w-full rounded-[14px] bg-[#ff6846] px-3 py-2.5 font-semibold text-white shadow-[4px_5px_12px_rgba(255,104,70,.24)] transition active:scale-[.99] disabled:opacity-50">Send counteroffer</button>
       </div></> : null}
     </div>)}
     {error && <p role="alert" className="mt-2 text-xs text-red-500">{error}</p>}
