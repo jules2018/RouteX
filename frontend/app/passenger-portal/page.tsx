@@ -89,6 +89,8 @@ export default function PassengerPortalPage() {
   const cancellationReasons = [
     "My plans have changed",
     "Driver is taking too long",
+    "No driver has accepted my booking",
+    "The fare is too expensive",
     "I found alternative transport",
     "Incorrect pickup or destination",
     "Booked by mistake",
@@ -228,12 +230,28 @@ export default function PassengerPortalPage() {
   };
 
   const cancelScheduledRide = async (rideId: number) => {
-    if (!await showConfirm("Cancel this scheduled RouteX ride?")) return;
+    if (cancellingRideId !== null || !passenger?.id) return;
+
+    const reason = (await requestCancellationReason())?.trim();
+
+    if (!reason) return;
+
+    if (reason.length > 500) {
+      showNotice("Please keep your reason under 500 characters.");
+      return;
+    }
     try {
       setCancellingRideId(rideId);
       const response = await fetch(
         `${API_URL}/scheduled-bookings/${rideId}/cancel`,
-        { method: "PATCH", headers: { Authorization: `Bearer ${passenger?.token || ""}` }, },
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${passenger?.token || ""}`,
+          },
+          body: JSON.stringify({ reason }),
+        },
       );
       const data = await response.json();
       if (!response.ok) {
@@ -623,16 +641,25 @@ export default function PassengerPortalPage() {
   };
 
   const cancelBooking = async (bookingId: number) => {
-    const confirmed = await showConfirm(
-      "Are you sure you want to cancel this booking?",
-    );
+    if (cancellingRideId !== null || !passenger?.id) return;
 
-    if (!confirmed) return;
+    const reason = (await requestCancellationReason())?.trim();
+
+    if (!reason) return;
+
+    if (reason.length > 500) {
+      showNotice("Please keep your reason under 500 characters.");
+      return;
+    }
 
     try {
       const response = await fetch(`${API_URL}/bookings/${bookingId}/cancel`, {
         method: "PATCH",
-         headers: { Authorization: `Bearer ${passenger?.token || ""}` },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${passenger?.token || ""}`,
+        },
+        body: JSON.stringify({ reason }),
       });
 
       const data = await response.json();
