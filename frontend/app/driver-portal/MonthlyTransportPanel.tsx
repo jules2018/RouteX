@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useState } from "react";
 import { API_URL } from "../lib/api";
@@ -188,9 +188,7 @@ export default function MonthlyTransportPanel({
       }
 
       if (
-        data.settings?.enabled &&
-        data.membership &&
-        data.membership.agreement_version === data.agreement_version
+        data.settings?.enabled
       ) {
         const result = await request(
           "/driver/monthly-access/opportunities"
@@ -769,8 +767,7 @@ style={{
                 Monthly transport opportunities are not open yet.
               </p>
             </div>
-          ) : (!overview.membership ||
-              overview.membership.agreement_version !== overview.agreement_version) ? (
+          ) : (customerView !== "opportunities" && (!overview.membership || overview.membership.agreement_version !== overview.agreement_version)) ? (
             <div className={panel}>
               <h3 className="font-semibold">
                 {overview.membership
@@ -1049,7 +1046,19 @@ style={{
   </div>
 
   <div className="px-4 pb-4">
-{(!item.offer_status || (item.offer_status === "pending" && editingOffers[item.id])) && (
+{(!overview.membership || overview.membership.agreement_version !== overview.agreement_version) && (
+  <button
+    type="button"
+    className={button}
+    onClick={() => setCustomerView("membership")}
+  >
+    Join RouteX Plus
+  </button>
+)}
+
+{overview.membership &&
+ overview.membership.agreement_version === overview.agreement_version &&
+ (!item.offer_status || (item.offer_status === "pending" && editingOffers[item.id])) && (
                     <div className="space-y-2.5">
                       <label className="block text-[11px] font-medium">
                         Your monthly fare (R)
