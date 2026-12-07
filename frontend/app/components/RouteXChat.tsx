@@ -52,7 +52,13 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
     function unlockAudio() {
       try {
         if (!audioRef.current) {
-          audioRef.current = new AudioContext();
+          const AudioConstructor =
+            window.AudioContext ||
+            (window as any).webkitAudioContext;
+
+          if (!AudioConstructor) return;
+
+          audioRef.current = new AudioConstructor();
         }
         if (audioRef.current.state === "suspended") {
           void audioRef.current.resume().catch(() => {});
@@ -74,31 +80,44 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
 
   function playMessageAlert() {
     try {
-      if (navigator.vibrate) {
-        navigator.vibrate([100, 70, 100]);
-      }
+      navigator.vibrate?.([150, 80, 150]);
     } catch {}
 
     try {
       const audio = audioRef.current;
+
       if (!audio || audio.state !== "running") return;
 
-      const oscillator = audio.createOscillator();
-      const gain = audio.createGain();
+      const notes = [659, 880, 1318];
+      const startTime = audio.currentTime;
 
-      oscillator.type = "sine";
-      oscillator.frequency.setValueAtTime(740, audio.currentTime);
-      oscillator.frequency.setValueAtTime(980, audio.currentTime + 0.12);
+      notes.forEach((frequency, index) => {
+        const oscillator = audio.createOscillator();
+        const gain = audio.createGain();
+        const time = startTime + index * 0.13;
 
-      gain.gain.setValueAtTime(0.08, audio.currentTime);
-      gain.gain.exponentialRampToValueAtTime(
-        0.001, audio.currentTime + 0.32
-      );
+        oscillator.type = "sine";
+        oscillator.frequency.setValueAtTime(frequency, time);
 
-      oscillator.connect(gain);
-      gain.connect(audio.destination);
-      oscillator.start();
-      oscillator.stop(audio.currentTime + 0.35);
+        gain.gain.setValueAtTime(0.001, time);
+        gain.gain.exponentialRampToValueAtTime(
+          0.22, time + 0.015
+        );
+        gain.gain.exponentialRampToValueAtTime(
+          0.001, time + 0.20
+        );
+
+        oscillator.connect(gain);
+        gain.connect(audio.destination);
+
+        oscillator.start(time);
+        oscillator.stop(time + 0.22);
+
+        oscillator.onended = () => {
+          oscillator.disconnect();
+          gain.disconnect();
+        };
+      });
     } catch {}
   }
 
@@ -173,9 +192,7 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
           if (lastAlertRef.current !== alertKey) {
             lastAlertRef.current = alertKey;
 
-            if (!open || document.visibilityState !== "visible") {
-              playMessageAlert();
-            }
+            playMessageAlert();
           }
         }
         setAvailable(true);
@@ -213,7 +230,7 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
         if (active) {
           timer = setTimeout(
             refresh,
-            document.visibilityState === "visible" ? 3000 : 10000
+            document.visibilityState === "visible" ? (open ? 1000 : 2000) : 5000
           );
         }
       }
