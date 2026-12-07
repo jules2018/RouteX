@@ -950,7 +950,7 @@ export default function PassengerPortalPage() {
             </button>
           </div>
           <nav className="space-y-1" aria-label="Passenger portal sections">
-    
+
 
             <button type="button" className="rx-menu-link" aria-current={portalView === "dashboard" ? "page" : undefined} onClick={() => changePortalView("dashboard")}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V10Z"/><path d="M9 21v-9h6v9"/></svg><span>Dashboard</span>
@@ -1350,9 +1350,9 @@ export default function PassengerPortalPage() {
               </span>
             </div>
 
-            <div className="mt-4 rounded-[28px] border border-white/80 bg-gradient-to-br from-[#f0f3f8] to-[#e1e6ef] p-5 shadow-[9px_9px_20px_#c3ccd9,-7px_-7px_17px_#ffffff] dark:border-[#465268]/40 dark:from-[#29364b] dark:to-[#202a3a] dark:shadow-[8px_8px_18px_#111722,-6px_-6px_14px_#354052]">
+            <div className="mt-3 rounded-2xl border border-[#d5dce7] bg-[#f0f3f8] p-3 shadow-sm dark:border-[#465268]/40 dark:from-[#29364b] dark:to-[#202a3a] dark:shadow-[8px_8px_18px_#111722,-6px_-6px_14px_#354052]">
               <div className="flex items-center gap-3">
-                <div className="relative flex h-[64px] w-[64px] shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-[#e9edf5] p-[4px] shadow-[5px_5px_11px_#bac5d5,-4px_-4px_10px_#ffffff] dark:border-[#53647d] dark:bg-[#29364b] dark:shadow-[5px_5px_10px_#111722]">
+                <div className="relative flex h-[48px] w-[48px] shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-[#e9edf5] p-[4px] shadow-[5px_5px_11px_#bac5d5,-4px_-4px_10px_#ffffff] dark:border-[#53647d] dark:bg-[#29364b] dark:shadow-[5px_5px_10px_#111722]">
                   <div className="absolute inset-[4px] flex items-center justify-center rounded-full bg-[#dfe1e6] dark:bg-[#292c35]">
                     <span className="text-[13px] font-semibold text-[#ff6846]">
                       {activeTrip.driver_name?.charAt(0)?.toUpperCase() || "D"}
@@ -1366,7 +1366,7 @@ export default function PassengerPortalPage() {
                           : `${API_URL}/uploads/${activeTrip.driver_profile_image}`
                       }
                       alt=""
-                      className="absolute inset-[4px] h-[52px] w-[52px] rounded-full object-cover"
+                      className="absolute inset-[4px] h-[36px] w-[36px] rounded-full object-cover"
                       onError={(e) => {
                         e.currentTarget.style.display = "none";
                       }}
@@ -1375,7 +1375,7 @@ export default function PassengerPortalPage() {
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  <p className="text-[18px] font-bold tracking-tight">
+                  <p className="text-[15px] font-bold tracking-tight">
                     {activeTrip.driver_name || "Your driver"}
                   </p>
                   <p className="mt-1 truncate text-[13px] font-medium text-[#777a81] dark:text-[#aeb1bd]">
@@ -1403,7 +1403,7 @@ export default function PassengerPortalPage() {
                 )}
               </div>
 
-              <div className="mt-5 border-y border-[#ccd5e2] px-2 py-4 dark:border-[#465268]">
+              <div className="mt-3 border-y border-[#ccd5e2] px-1 py-3 dark:border-[#465268]">
                 <RoutePoint
                   type="pickup"
                   label="Pickup"
@@ -1417,14 +1417,14 @@ export default function PassengerPortalPage() {
                   value={activeTrip.dropoff_address || "Destination"}
                 />
               </div>
-              <div className="mt-4 flex items-center justify-between gap-3 rounded-[20px] border border-white/80 bg-[#edf1f7] p-3 shadow-[5px_5px_12px_#c5cedb,-4px_-4px_10px_#ffffff] dark:border-[#465268] dark:bg-[#29364b] dark:shadow-[5px_5px_12px_#151b25]">
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#d5dce7] bg-[#edf1f7] px-3 py-2 dark:border-[#465268] dark:bg-[#29364b] dark:shadow-[5px_5px_12px_#151b25]">
 
                 <div className="min-w-0 flex-1">
                   <p className="text-[9px] font-bold uppercase tracking-[0.12em] text-[#687589] dark:text-[#aeb1bd]">
                     Your fare
                   </p>
 
-                  <p className="mt-1 text-[23px] font-bold tracking-tight tabular-nums">
+                  <p className="mt-1 text-[20px] font-bold tracking-tight tabular-nums">
                     R{Number(activeTrip.passenger_amount ?? activeTrip.fare_amount ?? 0).toFixed(0)}
                   </p>
 
@@ -1475,7 +1475,7 @@ export default function PassengerPortalPage() {
               </div>
 
               <div
-                className={`mt-4 grid ${activeTrip.driver_phone ? "grid-cols-2" : "grid-cols-1"} gap-3`}
+                className="mt-3 grid grid-cols-2 gap-2 [&>*:last-child:nth-child(2)]:col-span-2"
               >
 {activeTrip.assigned_driver_id && (
                     <button
@@ -1483,23 +1483,18 @@ export default function PassengerPortalPage() {
                       onClick={() =>
                         router.push(`/passenger?booking=${activeTrip.id}`)
                       }
-                      className="flex items-center gap-3 rounded-[18px] border border-[#52647d]/40 bg-gradient-to-br from-[#354761] via-[#293a53] to-[#202e43] px-4 py-3 text-left text-white shadow-[6px_6px_12px_#aeb9c9,-4px_-4px_10px_#ffffff,inset_2px_2px_4px_#53647d,inset_-3px_-3px_6px_#192538] transition active:scale-[0.98] dark:shadow-[5px_5px_12px_#111722]"
+                      className="col-span-2 flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#293a53] px-3 text-white transition active:scale-[0.98] dark:bg-[#354761]"
                     >
                       <svg
                         viewBox="0 0 24 24"
                         fill="currentColor"
-                        className="h-6 w-6 shrink-0 text-white"
+                        className="h-4 w-4 shrink-0 text-white"
                         aria-hidden="true"
                       >
                         <path d="M21 3L15 21L10 14L3 9Z" />
                       </svg>
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-[13px] font-bold">Track your driver</span>
-                        <span className="mt-1 block text-[10px] text-white/75">View live location</span>
-                      </span>
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#ff9878] to-[#e95432] text-xl shadow-[3px_3px_6px_#182438,inset_1px_1px_2px_#ffb39c]">
-                        &#8594;
-                      </span>
+                      <span className="text-xs font-semibold">Track your driver</span>
+
                     </button>
                   )}
 
@@ -1519,7 +1514,7 @@ export default function PassengerPortalPage() {
                     )}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center justify-center rounded-[18px] border border-white/70 bg-[#edf1f7] px-3 py-3 text-[13px] font-bold text-[#e95432] shadow-[3px_3px_7px_#c4c6ca,-3px_-3px_7px_#ffffff] dark:bg-[#17191e] dark:shadow-[6px_6px_14px_rgba(0,0,0,0.48),-5px_-5px_12px_rgba(255,255,255,0.035)]"
+                    className="flex min-h-[44px] items-center justify-center rounded-xl border border-[#cbd5e1] bg-[#edf1f7] px-2 text-xs font-semibold text-[#354761] dark:border-[#465268] dark:bg-[#292e37] dark:text-white"
                   >
                     Contact driver
                   </a>
@@ -1963,7 +1958,7 @@ export default function PassengerPortalPage() {
         )}
 
         </>}
-        
+
 {portalView === "monthly" && (
   <section className="mx-auto w-full max-w-5xl p-4">
     <button type="button"
