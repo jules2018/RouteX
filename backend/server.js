@@ -5831,7 +5831,7 @@ async function cancelAcceptedRouteXRide(req, res, actor) {
       ? ride.assigned_driver_id : ride.passenger_id;
 
     const message = actor === "passenger"
-      ? `Passenger cancelled booking BK-${bookingId}.`
+      ? `Passenger cancelled booking BK-${String(bookingId).padStart(4, "0")}.\n\nCancellation reason: ${reason}`
       : requeue
         ? `Your driver cancelled booking BK-${bookingId}. RouteX is looking for another driver.`
         : `Your driver cancelled booking BK-${bookingId}. Please contact RouteX if you need assistance.`;
