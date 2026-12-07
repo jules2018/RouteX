@@ -2806,20 +2806,74 @@ app.patch("/scheduled-bookings/:id/cancel", authenticatePackagePassenger, async 
   try {
     const { id } = req.params;
 
+    const rawReason = req.body?.reason;
+
+    if (
+      rawReason !== undefined &&
+      (typeof rawReason !== "string" ||
+       !rawReason.trim() ||
+       rawReason.trim().length > 500)
+    ) {
+      return res.status(400).json({
+        error: "Please provide a valid cancellation reason.",
+      });
+    }
+
+    const reason = rawReason === undefined
+      ? "Reason not provided"
+      : rawReason.trim();
+
     const result = await pool.query(
       `
-        UPDATE trip_bookings
-        SET
-          booking_status = 'Cancelled',
-          trip_status = 'Cancelled',
-          expires_at = NULL
-        WHERE id = $1 AND passenger_id = $2
+        WITH eligible AS (
+          SELECT id, trip_status AS previous_status
+          FROM trip_bookings
+          WHERE id = $1 AND passenger_id = $2
           AND ride_type = 'scheduled'
           AND trip_status IN ('Scheduled', 'Waiting')
           AND assigned_driver_id IS NULL
-        RETURNING *
+          FOR UPDATE
+        ),
+        cancelled AS (
+          UPDATE trip_bookings AS tb
+          SET
+            booking_status = 'Cancelled',
+            trip_status = 'Cancelled', expires_at = NULL
+          FROM eligible AS e
+          WHERE tb.id = e.id
+          RETURNING tb.*, e.previous_status
+        ),
+        cancellation_log AS (
+          INSERT INTO public.routex_ride_cancellations (
+            booking_id,
+            passenger_id,
+            driver_id,
+            cancelled_by,
+            reason,
+            previous_status,
+            fare_amount,
+            driver_arrived,
+            outcome
+          )
+          SELECT
+            id,
+            passenger_id,
+            assigned_driver_id,
+            'passenger',
+            $3,
+            previous_status,
+            fare_amount,
+            false,
+            'cancelled'
+          FROM cancelled
+          RETURNING booking_id
+        )
+        SELECT c.*
+        FROM cancelled c
+        JOIN cancellation_log l
+          ON l.booking_id = c.id
       `,
-      [id, req.authenticatedPassengerId],
+      [id, req.authenticatedPassengerId, reason],
     );
 
     if (result.rows.length === 0) {
@@ -3154,18 +3208,74 @@ app.patch("/bookings/:id/cancel", authenticatePackagePassenger, async (req, res)
       [id, req.authenticatedPassengerId],
     );
 
+    const rawReason = req.body?.reason;
+
+    if (
+      rawReason !== undefined &&
+      (typeof rawReason !== "string" ||
+       !rawReason.trim() ||
+       rawReason.trim().length > 500)
+    ) {
+      return res.status(400).json({
+        error: "Please provide a valid cancellation reason.",
+      });
+    }
+
+    const reason = rawReason === undefined
+      ? "Reason not provided"
+      : rawReason.trim();
+
     const result = await pool.query(
       `
-      UPDATE trip_bookings
-      SET
-        booking_status = 'Cancelled',
-        trip_status = 'Cancelled'
-      WHERE id = $1 AND passenger_id = $2
-        AND booking_status = 'Waiting'
-        AND (expires_at IS NULL OR expires_at > NOW())
-      RETURNING *
+        WITH eligible AS (
+          SELECT id, trip_status AS previous_status
+          FROM trip_bookings
+          WHERE id = $1 AND passenger_id = $2
+          AND booking_status = 'Waiting'
+          AND assigned_driver_id IS NULL
+          AND (expires_at IS NULL OR expires_at > NOW())
+          FOR UPDATE
+        ),
+        cancelled AS (
+          UPDATE trip_bookings AS tb
+          SET
+            booking_status = 'Cancelled',
+            trip_status = 'Cancelled'
+          FROM eligible AS e
+          WHERE tb.id = e.id
+          RETURNING tb.*, e.previous_status
+        ),
+        cancellation_log AS (
+          INSERT INTO public.routex_ride_cancellations (
+            booking_id,
+            passenger_id,
+            driver_id,
+            cancelled_by,
+            reason,
+            previous_status,
+            fare_amount,
+            driver_arrived,
+            outcome
+          )
+          SELECT
+            id,
+            passenger_id,
+            assigned_driver_id,
+            'passenger',
+            $3,
+            previous_status,
+            fare_amount,
+            false,
+            'cancelled'
+          FROM cancelled
+          RETURNING booking_id
+        )
+        SELECT c.*
+        FROM cancelled c
+        JOIN cancellation_log l
+          ON l.booking_id = c.id
       `,
-      [id, req.authenticatedPassengerId],
+      [id, req.authenticatedPassengerId, reason],
     );
 
     if (result.rows.length === 0) {
