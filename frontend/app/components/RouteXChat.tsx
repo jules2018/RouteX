@@ -45,6 +45,62 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
   const sessionRef = useRef("");
   const sendBusy = useRef(false);
   const mounted = useRef(false);
+  const lastAlertRef = useRef("");
+  const audioRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    function unlockAudio() {
+      try {
+        if (!audioRef.current) {
+          audioRef.current = new AudioContext();
+        }
+        if (audioRef.current.state === "suspended") {
+          void audioRef.current.resume().catch(() => {});
+        }
+      } catch {}
+    }
+
+    document.addEventListener("pointerdown", unlockAudio);
+    document.addEventListener("keydown", unlockAudio);
+
+    return () => {
+      document.removeEventListener("pointerdown", unlockAudio);
+      document.removeEventListener("keydown", unlockAudio);
+      const audio = audioRef.current;
+      audioRef.current = null;
+      if (audio) void audio.close().catch(() => {});
+    };
+  }, []);
+
+  function playMessageAlert() {
+    try {
+      if (navigator.vibrate) {
+        navigator.vibrate([100, 70, 100]);
+      }
+    } catch {}
+
+    try {
+      const audio = audioRef.current;
+      if (!audio || audio.state !== "running") return;
+
+      const oscillator = audio.createOscillator();
+      const gain = audio.createGain();
+
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(740, audio.currentTime);
+      oscillator.frequency.setValueAtTime(980, audio.currentTime + 0.12);
+
+      gain.gain.setValueAtTime(0.08, audio.currentTime);
+      gain.gain.exponentialRampToValueAtTime(
+        0.001, audio.currentTime + 0.32
+      );
+
+      oscillator.connect(gain);
+      gain.connect(audio.destination);
+      oscillator.start();
+      oscillator.stop(audio.currentTime + 0.35);
+    } catch {}
+  }
 
   const endpoint = `${apiUrl}/${role}/chat/${bookingId}`;
 
@@ -102,7 +158,26 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
 
         setSessionId(nextSession);
         setMessages(nextMessages);
-        setUnread(Number(data.unread_count) || 0);
+        const unreadCount = Number(data.unread_count) || 0;
+        setUnread(unreadCount);
+
+        const incoming = nextMessages.filter(
+          item => item.sender_type !== role && !item.is_read
+        );
+
+        const latestIncoming = incoming[incoming.length - 1];
+
+        if (unreadCount > 0 && latestIncoming) {
+          const alertKey = nextSession + ":" + latestIncoming.id;
+
+          if (lastAlertRef.current !== alertKey) {
+            lastAlertRef.current = alertKey;
+
+            if (!open || document.visibilityState !== "visible") {
+              playMessageAlert();
+            }
+          }
+        }
         setAvailable(true);
         setError("");
 
@@ -136,7 +211,10 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
         }
       } finally {
         if (active) {
-          timer = setTimeout(refresh, open ? 4000 : 10000);
+          timer = setTimeout(
+            refresh,
+            document.visibilityState === "visible" ? 3000 : 10000
+          );
         }
       }
     }
@@ -151,6 +229,12 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
   }, [endpoint, token, open]);
 
   const lastMessageId = messages[messages.length - 1]?.id;
+
+  const incomingUnread = messages.filter(
+    item => item.sender_type !== role && !item.is_read
+  );
+
+  const latestUnread = incomingUnread[incomingUnread.length - 1];
 
   useEffect(() => {
     if (open) {
@@ -234,16 +318,51 @@ function ChatPanel({ bookingId, role, apiUrl, token }: Props) {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="relative inline-flex items-center justify-center gap-2 rounded-[14px] bg-gradient-to-br from-[#ff8055] to-[#ed542e] px-4 py-2.5 text-xs font-semibold text-white shadow-[3px_4px_10px_rgba(237,84,46,.25)]"
+        className="relative inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#ed542e] px-3 py-2 text-xs font-semibold text-white transition active:scale-[0.98]"
       >
         <MessageCircle size={16} />
         Chat
         {unread > 0 && (
-          <span className="grid min-w-5 place-items-center rounded-full bg-white px-1 text-[10px] font-bold text-[#ed542e]">
+          <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[#dc2626] px-1 text-[10px] font-bold text-white ring-2 ring-white">
             {unread > 99 ? "99+" : unread}
           </span>
         )}
       </button>
+
+      {!open && unread > 0 && latestUnread && (
+        <div
+          className="fixed inset-x-3 top-[max(16px,env(safe-area-inset-top))] z-[9998] mx-auto max-w-md"
+          aria-live="polite"
+        >
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="flex w-full items-center gap-3 rounded-2xl border border-white/10 bg-[#202e43] p-3 text-left text-white shadow-xl"
+          >
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#354761]">
+              <MessageCircle size={20} />
+            </span>
+
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-bold">
+                New message from your {role === "passenger" ? "driver" : "passenger"}
+              </span>
+
+              <span className="mt-1 block truncate text-xs text-[#d3dce8]">
+                {latestUnread.message}
+              </span>
+
+              <span className="mt-1 block text-[10px] text-[#a9bdd7]">
+                Tap to reply
+              </span>
+            </span>
+
+            <span className="grid h-6 min-w-6 shrink-0 place-items-center rounded-full bg-[#dc2626] px-1 text-[11px] font-bold text-white">
+              {unread > 99 ? "99+" : unread}
+            </span>
+          </button>
+        </div>
+      )}
 
       {open && (
         <div className="fixed inset-0 z-[9999] flex items-end justify-center bg-black/50 p-2 backdrop-blur-sm sm:items-center">
