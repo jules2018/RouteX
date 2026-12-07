@@ -1,4 +1,4 @@
-﻿function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, requireRouteXAdmin, authenticatePassenger) {
+function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, requireRouteXAdmin, authenticatePassenger) {
   const termsVersion = "2.0";
 
   const handle = (fn) => async (req, res) => {
@@ -180,29 +180,6 @@
               AND s.enabled = true
               AND s.enforcement_enabled = false
           )
-          AND EXISTS (
-            SELECT 1
-            FROM public.monthly_transport_access_memberships m
-            JOIN public.drivers d ON d.id = m.driver_id
-            WHERE m.driver_id = $1
-              AND m.status IN ('pending', 'active', 'grace')
-              AND m.agreement_version = $2
-              AND m.agreement_accepted_at IS NOT NULL
-              AND EXISTS (
-                SELECT 1
-                FROM public.monthly_transport_driver_eligibility e
-                WHERE e.driver_id = d.id
-                  AND (e.eligibility_status = 'Eligible'
-    OR (
-        FALSE
-        AND e.driver_id = 30
-        AND e.approval_status = 'test_approved'
-        AND i.id = 14
-        AND i.passenger_id = 159
-    ))
-                  AND e.passenger_capacity >= i.passenger_count
-              )
-          )
           AND NOT EXISTS (
             SELECT 1
             FROM public.monthly_transport_assignments a
@@ -210,7 +187,7 @@
               AND a.status IN ('confirmed', 'active', 'paused')
           )
         ORDER BY i.preferred_start_date NULLS LAST, i.id
-      `, [req.authenticatedDriverId, termsVersion]);
+      `, [req.authenticatedDriverId]);
 
       res.json({ opportunities: result.rows });
     })
