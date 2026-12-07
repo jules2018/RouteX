@@ -1216,27 +1216,31 @@ function routeXDistanceKm(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function routeXDistanceFare(distanceKm) {
+function routeXDistanceFare(distanceKm, passengerPricing = false) {
   // Upington road-distance base fares; surcharges are calculated separately.
   if (!Number.isFinite(distanceKm) || distanceKm < 0) {
     throw new Error("Invalid route distance for fare calculation.");
   }
 
-  if (distanceKm <= 2) return 45;
-  if (distanceKm <= 4) return 50;
-  if (distanceKm <= 5) return 60;
-  if (distanceKm <= 6) return 65;
-  if (distanceKm <= 7) return 70;
-  if (distanceKm <= 9) return 80;
-  if (distanceKm <= 12) return 95;
-  if (distanceKm <= 15) return 110;
-  if (distanceKm <= 20) return 130;
-  if (distanceKm <= 25) return 160;
+  if (distanceKm <= 2) return 45 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 4) return 50 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 5) return 60 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 6) return 65 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 7) return 70 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 9) return 80 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 12) return 95 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 15) return 110 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 20) return 130 + (passengerPricing ? 10 : 0);
+  if (distanceKm <= 25) return 160 + (passengerPricing ? 10 : 0);
+
+  if (passengerPricing) {
+    return Math.ceil((170 + (distanceKm - 25) * 2) / 5) * 5;
+  }
 
   return Math.ceil((114 + (distanceKm - 10) * 2) / 5) * 5;
 }
 // RouteX night fare pricing (South African time)
-function calculateRouteXNightFare(baseFare, pickupDate) {
+function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false) {
   const date = new Date(pickupDate);
 
   if (!Number.isFinite(date.getTime())) {
@@ -1257,10 +1261,12 @@ function calculateRouteXNightFare(baseFare, pickupDate) {
 
   if (hour >= 22 || hour < 5) {
     percentage = 0.40;
-    minimumFare = 100;
+    minimumFare = passengerPricing ? 110 : 100;
   } else if (hour >= 20 && hour < 22) {
-    percentage = 0.25;
+    percentage = passengerPricing ? 0.40 : 0.25;
     minimumSurcharge = 15;
+  } else if (passengerPricing && hour >= 5 && hour < 7) {
+    percentage = 0.20;
   }
 
   const surcharge =
@@ -1282,7 +1288,7 @@ function calculateRouteXNightFare(baseFare, pickupDate) {
 }
 // Minimum journey fare for trips starting or ending in Louisvale.
 // Applies to both Ride Now and scheduled bookings.
-function applyLouisvaleMinimumFare(fare, pickupArea, dropoffArea) {
+function applyLouisvaleMinimumFare(fare, pickupArea, dropoffArea, passengerPricing = false) {
   const isLouisvale = (area) =>
    /^(louisvale|louisevale|lousivale)(\s+weg)?(\s*-\s*upington)?$/i.test(
       String(area || "").trim()
@@ -1294,8 +1300,8 @@ function applyLouisvaleMinimumFare(fare, pickupArea, dropoffArea) {
 
   return {
     ...fare,
-    louisvale_minimum_applied: Number(fare.fare) < 100,
-    fare: Math.max(Number(fare.fare), 100),
+    louisvale_minimum_applied: Number(fare.fare) < (passengerPricing ? 110 : 100),
+    fare: Math.max(Number(fare.fare), passengerPricing ? 110 : 100),
   };
 }
 const {
@@ -1306,6 +1312,7 @@ const {
 } = require("./routexMultiStop");
 
 async function calculateRouteXFare({
+  passengerPricing = false,
   stops: rawStops,
   pickup_area,
   dropoff_area,
@@ -1366,7 +1373,7 @@ async function calculateRouteXFare({
         ) {
           const distanceKm = Number(routeData.routes[0].distance) / 1000;
           if (Number.isFinite(distanceKm) && distanceKm >= 0) {
-            const standardBaseFare = routeXDistanceFare(distanceKm);
+            const standardBaseFare = routeXDistanceFare(distanceKm, passengerPricing);
             const pickupDistanceFromUpington = routeXDistanceKm(
               pickupLat,
               pickupLng,
@@ -1410,11 +1417,11 @@ async function calculateRouteXFare({
               ),
               discount: 0,
               fare: baseFare + outOfTownFee,
-          }, pickup_area, dropoff_area);
+          }, pickup_area, dropoff_area, passengerPricing);
 
             for (const stop of stops) {
               const adjusted = applyLouisvaleMinimumFare(
-                journeyFare, stop.area, ""
+                journeyFare, stop.area, "", passengerPricing
               );
 
               journeyFare = {
@@ -1464,7 +1471,7 @@ async function calculateRouteXFare({
   let baseFare;
 
   if (pickup_area === dropoff_area) {
-    baseFare = 45;
+    baseFare = passengerPricing ? 55 : 45;
   } else {
     const fareResult = await pool.query(
       `SELECT fare FROM public.fare_matrix WHERE from_category = $1 AND to_category = $2`,
@@ -1481,6 +1488,10 @@ async function calculateRouteXFare({
     if (!Number.isFinite(baseFare) || baseFare <= 0) {
       throw new Error("The configured fare for this route is invalid.");
     }
+
+    if (passengerPricing) {
+      baseFare = Math.max(55, baseFare + 10);
+    }
   }
 
   // Keep the area-matrix fallback shape consistent with distance pricing.
@@ -1494,7 +1505,7 @@ return applyLouisvaleMinimumFare({
     pickup_distance_from_upington: null,
     discount: 0,
     fare: baseFare,
- }, pickup_area, dropoff_area);
+ }, pickup_area, dropoff_area, passengerPricing);
 }
 
 function isRouteXLoyaltyEnabledFor(passengerId) {
@@ -9891,6 +9902,7 @@ app.get("/calculate-fare", async (req, res) => {
     }
 
     const routeFare = await calculateRouteXFare({
+      passengerPricing: true,
       stops,
       pickup_area: req.query.pickup_area,
       dropoff_area: req.query.dropoff_area,
@@ -9936,7 +9948,8 @@ if (rideType === "scheduled") {
 
 const nightPricing = calculateRouteXNightFare(
   Number(routeFare.fare),
-  farePickupAt
+  farePickupAt,
+  true
 );
     // Passenger fares are independent of live driver availability.
 // Passenger pickup surcharges are disabled.
