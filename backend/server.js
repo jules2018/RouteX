@@ -2943,7 +2943,7 @@ app.get("/admin/passengers", async (req, res) => {
     const result = await pool.query(`
       SELECT id, full_name, phone
       FROM passengers
-      ORDER BY full_name
+      ORDER BY created_at DESC NULLS LAST, id DESC
     `);
 
     res.json(result.rows);
