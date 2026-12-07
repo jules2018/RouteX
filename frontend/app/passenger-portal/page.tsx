@@ -80,6 +80,39 @@ export default function PassengerPortalPage() {
   const [resettingPinId, setResettingPinId] = useState<number | null>(null);
   const [appDialog, setAppDialog] = useState<{ message: string; kind: "confirm" | "notice" } | null>(null);
   const dialogResolve = useRef<((confirmed: boolean) => void) | null>(null);
+
+  const [cancelReasonOpen, setCancelReasonOpen] = useState(false);
+  const [selectedCancelReason, setSelectedCancelReason] = useState("");
+  const [customCancelReason, setCustomCancelReason] = useState("");
+  const cancelReasonResolve = useRef<((reason: string | null) => void) | null>(null);
+
+  const cancellationReasons = [
+    "My plans have changed",
+    "Driver is taking too long",
+    "I found alternative transport",
+    "Incorrect pickup or destination",
+    "Booked by mistake",
+    "Other reason"
+  ];
+
+  const requestCancellationReason = (): Promise<string | null> =>
+    new Promise(resolve => {
+      if (cancelReasonResolve.current) {
+        resolve(null);
+        return;
+      }
+      cancelReasonResolve.current = resolve;
+      setSelectedCancelReason("");
+      setCustomCancelReason("");
+      setCancelReasonOpen(true);
+    });
+
+  const closeCancellationReason = (reason: string | null) => {
+    const resolve = cancelReasonResolve.current;
+    cancelReasonResolve.current = null;
+    setCancelReasonOpen(false);
+    resolve?.(reason);
+  };
   const showConfirm = (message: string): Promise<boolean> => new Promise((resolve) => {
     dialogResolve.current = resolve;
     setAppDialog({ message, kind: "confirm" });
@@ -536,9 +569,7 @@ export default function PassengerPortalPage() {
   const cancelAcceptedRide = async (bookingId: number) => {
     if (cancellingRideId !== null || !passenger?.id) return;
 
-    const reason = window.prompt(
-      "Please enter your reason for cancelling this ride:"
-    )?.trim();
+    const reason = (await requestCancellationReason())?.trim();
 
     if (!reason) return;
 
@@ -547,7 +578,7 @@ export default function PassengerPortalPage() {
       return;
     }
 
-    if (!await showConfirm("Cancel this accepted RouteX ride?")) return;
+    // Cancellation confirmed through the RouteX cancellation dialog.
 
     try {
       setCancellingRideId(bookingId);
@@ -905,6 +936,90 @@ export default function PassengerPortalPage() {
 
   return (
     <main className="min-h-[100dvh] bg-[#e9edf4] text-[#202631] dark:bg-[#262b34] dark:text-[#edf0f6]">
+      {cancelReasonOpen && (
+        <div className="fixed inset-0 z-[10060] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cancel-ride-title"
+            className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl bg-[#f7f9fc] p-5 text-[#202e43] shadow-2xl dark:bg-[#293343] dark:text-white"
+          >
+            <div className="mb-4">
+              <p className="text-[10px] font-bold uppercase tracking-widest text-red-600">
+                RouteX cancellation
+              </p>
+              <h2 id="cancel-ride-title" className="mt-1 text-xl font-bold">
+                Cancel your ride?
+              </h2>
+              <p className="mt-1 text-xs opacity-70">
+                Your driver will receive your cancellation reason.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              {cancellationReasons.map(reason => (
+                <button
+                  key={reason}
+                  type="button"
+                  aria-pressed={selectedCancelReason === reason}
+                  onClick={() => setSelectedCancelReason(reason)}
+                  className={
+                    "flex w-full items-center gap-3 rounded-xl border px-3 py-3 text-left text-xs font-medium " +
+                    (selectedCancelReason === reason
+                      ? "border-[#354761] bg-[#293a53] text-white"
+                      : "border-slate-300 dark:border-slate-600")
+                  }
+                >
+                  <span className="text-base">
+                    {selectedCancelReason === reason ? "?" : "?"}
+                  </span>
+                  {reason}
+                </button>
+              ))}
+            </div>
+
+            {selectedCancelReason === "Other reason" && (
+              <textarea
+                aria-label="Cancellation reason"
+                value={customCancelReason}
+                onChange={event => setCustomCancelReason(event.target.value)}
+                maxLength={500}
+                rows={3}
+                placeholder="Please enter your reason..."
+                className="mt-3 w-full rounded-xl border border-slate-300 bg-transparent p-3 text-sm dark:border-slate-600"
+              />
+            )}
+
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => closeCancellationReason(null)}
+                className="rounded-xl bg-[#293a53] px-3 py-3 text-xs font-bold text-white"
+              >
+                Keep ride
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  !selectedCancelReason ||
+                  (selectedCancelReason === "Other reason" &&
+                    !customCancelReason.trim())
+                }
+                onClick={() => closeCancellationReason(
+                  selectedCancelReason === "Other reason"
+                    ? customCancelReason.trim()
+                    : selectedCancelReason
+                )}
+                className="rounded-xl bg-[#dc2626] px-3 py-3 text-xs font-bold text-white disabled:opacity-40"
+              >
+                Cancel ride
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {appDialog && (
         <div className="fixed inset-0 z-[10050] flex items-center justify-center bg-[#101923]/65 p-5" role="presentation">
           <div role="alertdialog" aria-modal="true" aria-labelledby="routex-dialog-title" aria-describedby="routex-dialog-description" className="w-full max-w-sm rounded-[26px] border border-white/90 bg-[#f7f9fc] p-6 text-[#202b3c] shadow-[12px_12px_35px_#10192340,-5px_-5px_20px_#ffffff60] dark:border-[#46505e] dark:bg-[#2b3340] dark:text-white">

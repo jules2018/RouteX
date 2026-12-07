@@ -304,9 +304,28 @@ const response = await fetch(`${API_URL}/driver/upload-photo`, {
   };
 
   const cancellationNotificationBusy = useRef(false);
+  const cancellationAcknowledgingRef = useRef(false);
+  const cancellationAlerted = useRef(new Set<string>());
+
+  const [cancellationNotifications, setCancellationNotifications] =
+    useState<Array<{
+      id: number;
+      title: string;
+      message: string;
+      created_at: string;
+    }>>([]);
+
+  const [acknowledgingCancellation, setAcknowledgingCancellation] =
+    useState(false);
+
+  const [cancellationNotificationError, setCancellationNotificationError] =
+    useState("");
 
   const loadCancellationNotifications = async () => {
-    if (cancellationNotificationBusy.current) return;
+    if (
+      cancellationNotificationBusy.current ||
+      cancellationAcknowledgingRef.current
+    ) return;
 
     const token = localStorage.getItem("driverToken");
     if (!token) return;
@@ -314,41 +333,93 @@ const response = await fetch(`${API_URL}/driver/upload-photo`, {
     cancellationNotificationBusy.current = true;
 
     try {
-      const headers = { Authorization: `Bearer ${token}` };
-
       const response = await fetch(
-        `${API_URL}/driver/cancellation-notifications`,
-        { cache: "no-store", headers }
+        API_URL + "/driver/cancellation-notifications",
+        {
+          cache: "no-store",
+          headers: { Authorization: "Bearer " + token }
+        }
       );
 
       if (!response.ok) return;
 
       const data = await response.json();
-      if (!Array.isArray(data) || !data.length) return;
+      if (!Array.isArray(data)) return;
 
-      showAppPopup(
-        "Ride cancelled",
-        data.map(item => item.message).join("\n"),
-        "info"
+      if (
+        cancellationAcknowledgingRef.current ||
+        localStorage.getItem("driverToken") !== token
+      ) return;
+
+      setCancellationNotifications(data);
+
+      const newItems = data.filter(item =>
+        !cancellationAlerted.current.has(String(item.id))
       );
 
-      await Promise.all(
-        data.map(async item => {
-          const result = await fetch(
-            `${API_URL}/driver/cancellation-notifications/${item.id}/read`,
-            { method: "PATCH", headers }
-          );
+      if (newItems.length) {
+        newItems.forEach(item =>
+          cancellationAlerted.current.add(String(item.id))
+        );
 
-          if (!result.ok) {
-            throw new Error("Notification acknowledgement failed.");
+        try {
+          navigator.vibrate?.([200, 100, 200]);
+        } catch {}
+
+        try {
+          if (typeof Notification !== "undefined") {
+            showNotification(
+              "RouteX - Ride cancelled",
+              "A passenger has cancelled a booking. Open RouteX for details."
+            );
           }
-        })
-      );
+        } catch {}
+      }
 
     } catch (error) {
       console.error("CANCELLATION NOTIFICATION ERROR:", error);
     } finally {
       cancellationNotificationBusy.current = false;
+    }
+  };
+
+  const acknowledgeCancellation = async (id: number) => {
+    if (
+      cancellationAcknowledgingRef.current ||
+      cancellationNotificationBusy.current
+    ) return;
+
+    const token = localStorage.getItem("driverToken");
+    if (!token) return;
+
+    cancellationAcknowledgingRef.current = true;
+    setAcknowledgingCancellation(true);
+    setCancellationNotificationError("");
+
+    try {
+      const response = await fetch(
+        API_URL + "/driver/cancellation-notifications/" + id + "/read",
+        {
+          method: "PATCH",
+          headers: { Authorization: "Bearer " + token }
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error("Unable to acknowledge notification.");
+      }
+
+      setCancellationNotifications(current =>
+        current.filter(item => item.id !== id)
+      );
+
+    } catch {
+      setCancellationNotificationError(
+        "Unable to acknowledge. Please try again."
+      );
+    } finally {
+      cancellationAcknowledgingRef.current = false;
+      setAcknowledgingCancellation(false);
     }
   };
 
@@ -2135,7 +2206,83 @@ className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg
             )}
           </section>
 
-          {appPopup && (
+          {cancellationNotifications.length > 0 && (
+    <div className="fixed inset-0 z-[10070] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="cancellation-notification-title"
+        className="max-h-[90dvh] w-full max-w-sm overflow-y-auto rounded-2xl border border-white/10 bg-[#202e43] p-5 text-white shadow-2xl"
+      >
+        <div className="flex items-center gap-3">
+          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#354761]">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              className="h-6 w-6"
+              aria-hidden="true"
+            >
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/>
+              <path d="M10 21h4"/>
+            </svg>
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <h2
+              id="cancellation-notification-title"
+              className="text-base font-bold"
+            >
+              Ride cancelled
+            </h2>
+            <p className="mt-1 text-xs text-[#b8c7db]">
+              Passenger cancellation
+            </p>
+          </div>
+
+          <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[#dc2626] px-1 text-xs font-bold">
+            {cancellationNotifications.length}
+          </span>
+        </div>
+
+        <div className="mt-4 rounded-xl bg-[#2c3b51] p-4">
+          <p className="text-[10px] font-bold uppercase tracking-widest text-[#b8c7db]">
+            Cancellation details
+          </p>
+
+          <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed">
+            {cancellationNotifications[0].message}
+          </p>
+        </div>
+
+        <p className="mt-3 text-xs text-[#b8c7db]">
+          This booking is no longer active.
+        </p>
+
+        {cancellationNotificationError && (
+          <p role="alert" className="mt-3 text-xs text-red-300">
+            {cancellationNotificationError}
+          </p>
+        )}
+
+        <button
+          type="button"
+          disabled={acknowledgingCancellation}
+          onClick={() => acknowledgeCancellation(
+            cancellationNotifications[0].id
+          )}
+          className="mt-5 w-full rounded-xl bg-white px-4 py-3 text-xs font-bold text-[#202e43] disabled:opacity-50"
+        >
+          {acknowledgingCancellation
+            ? "Acknowledging..."
+            : "Acknowledge"}
+        </button>
+      </div>
+    </div>
+  )}
+
+  {appPopup && (
             <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/35 px-5 pb-6 sm:items-center sm:pb-0">
               <div className="w-full max-w-sm rounded-[26px] bg-[#e9edf4] dark:bg-[#1c1e24] p-5 shadow-[10px_10px_28px_rgba(0,0,0,0.22),-6px_-6px_18px_rgba(255,255,255,0.75)]">
                 <div className="flex items-start gap-3">
