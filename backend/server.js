@@ -2787,6 +2787,8 @@ COALESCE(
           )
           AND tb.trip_status IN ('Scheduled', 'Waiting')
           AND tb.scheduled_pickup_at > NOW()
+          AND (tb.scheduled_pickup_at AT TIME ZONE 'Africa/Johannesburg')::date
+              = (NOW() AT TIME ZONE 'Africa/Johannesburg')::date
         ORDER BY tb.scheduled_pickup_at ASC
       `, [req.authenticatedDriverId]);
 
