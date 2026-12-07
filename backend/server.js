@@ -1003,7 +1003,7 @@ function calculateRouteXXLFare(normalFare, category) {
     throw new Error("Invalid ride category.");
   }
 
-  return Math.ceil(fare * 130 / 500) * 5;
+  return Math.max(100, Math.ceil(fare * 170 / 500) * 5);
 }
 
 function canDriverAcceptRouteXCapacity(driver, ride) {
@@ -8649,6 +8649,10 @@ function fareOffersEnabled(req, res, next) {
     return res.status(503).json({ error: 'Regional fare offers are not yet available.' });
   next();
 }
+function minimumRouteXOffer(category) {
+  return category === "xl" ? 100 : 20;
+}
+
 function positiveFare(value) {
   const n = Number(value);
   return Number.isFinite(n) && n >= 20 && n <= 10000 && Math.round(n * 100) === n * 100 ? n : null;
@@ -8732,6 +8736,12 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
           error: error.message
         });
       }
+    }
+
+    if (offer < minimumRouteXOffer(offerCapacity.ride_category)) {
+      return res.status(400).json({
+        error: "RouteX XL fare offers must be at least R100."
+      });
     }
 
     const coords = ['pickup_lat','pickup_lng','dropoff_lat','dropoff_lng'].map(k => Number(quote[k]));
@@ -9189,7 +9199,8 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
           error: 'The passenger has revised their fare. Please review the updated offer.'
         });
       }
-      if (!positiveFare(agreedFare)) {
+      if (!positiveFare(agreedFare) ||
+          agreedFare < minimumRouteXOffer(request.ride_category)) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Passenger fare is invalid.' });
       }
@@ -9334,6 +9345,14 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
     }
     const nearby=await client.query(`SELECT (6371*ACOS(LEAST(1,GREATEST(-1,COS(RADIANS($1))*COS(RADIANS($2))*COS(RADIANS($3)-RADIANS($4))+SIN(RADIANS($1))*SIN(RADIANS($2)))))) AS km`,[d.current_lat,r.pickup_lat,d.current_lng,r.pickup_lng]);
     if (Number(nearby.rows[0].km)>30) {await client.query('ROLLBACK');return res.status(403).json({error:'Pickup is outside your 30 km service radius.'});}
+    if (response === 'counter' &&
+        fare < minimumRouteXOffer(r.ride_category)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: "RouteX XL counteroffers must be at least R100."
+      });
+    }
+
     const finalFare=response==='accept'?Number(r.passenger_offer):response==='counter'?fare:20;
     const result=await client.query(`INSERT INTO routex_driver_offers (request_id,driver_id,offered_fare,response,status,acknowledged_stops,route_acknowledged_at)
       VALUES($1,$2,$3,$4,$5,$6::jsonb,CASE WHEN jsonb_array_length($6::jsonb)>0 THEN NOW() ELSE NULL END)
@@ -9432,7 +9451,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
     );
 
     const found = await client.query(`
-      SELECT id, passenger_offer, expected_loyalty_discount
+      SELECT id, passenger_offer, expected_loyalty_discount, ride_category
       FROM routex_fare_requests
       WHERE id = $1
         AND passenger_id = $2
@@ -9449,6 +9468,13 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
     }
 
     const previous = found.rows[0];
+
+    if (fare < minimumRouteXOffer(previous.ride_category)) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: "RouteX XL fare offers must be at least R100."
+      });
+    }
     let expectedDiscount = null;
 
     if (isRouteXLoyaltyEnabledFor(req.farePassengerId)) {
@@ -9657,7 +9683,8 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
     `, [offerId, requestId, driverId]);
     const offer = offerResult.rows[0];
     const agreedFare = Number(offer?.offered_fare);
-    if (!offer || !positiveFare(agreedFare)) {
+    if (!offer || !positiveFare(agreedFare) ||
+        agreedFare < minimumRouteXOffer(request.ride_category)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This driver offer is no longer valid.' });
     }
