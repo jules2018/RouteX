@@ -760,7 +760,36 @@ if (rideType === "scheduled") {
         }
 
         setOnlineDrivers(totalOnline);
-        setAvailabilityStatus(totalOnline > 0 ? "available" : "none");
+        let requestAllowed = totalOnline > 0;
+
+        if (!requestAllowed && selectedPickup) {
+          try {
+            const params = new URLSearchParams({
+              pickup_lat: String(selectedPickup.lat),
+              pickup_lng: String(selectedPickup.lng),
+              passenger_count: String(xlEnabled ? passengerCount : 1)
+            });
+
+            const reachableResponse = await fetch(
+              `${API_URL}/ride-request-availability?${params.toString()}`,
+              {
+                cache: "no-store",
+                signal: controller.signal
+              }
+            );
+
+            if (reachableResponse.ok) {
+              const reachable = await reachableResponse.json();
+              requestAllowed = reachable.request_allowed === true;
+            }
+          } catch {
+            requestAllowed = false;
+          }
+        }
+
+        if (!active) return;
+
+        setAvailabilityStatus(requestAllowed ? "available" : "none");
 
       } catch (error) {
         if (!active) return;
@@ -1940,6 +1969,25 @@ if (rideType === "scheduled") {
 
             {/* REQUEST / AVAILABILITY */}
 
+            {rideType === "now" &&
+              availabilityStatus === "available" &&
+              onlineDrivers === 0 && (
+                <section
+                  role="status"
+                  className="mt-4 rounded-[18px] border border-slate-200 bg-[#e9edf5] p-4 dark:border-slate-700 dark:bg-[#292e37]"
+                >
+                  <p className="text-[13px] font-semibold text-slate-800 dark:text-white">
+                    Request a ride
+                  </p>
+                  <p className="mt-1 text-[12px] leading-5 text-slate-600 dark:text-slate-300">
+                    No drivers are currently online, but you can still request
+                    a ride. RouteX will notify suitable drivers.
+                    Your ride is confirmed once a driver accepts.
+                  </p>
+                </section>
+            )}
+
+
             {rideType === "now" && availabilityStatus === "none" ? (
               <section
                 className="mt-6 w-full rounded-[18px] bg-black px-5 py-4 text-white shadow-[0_8px_20px_rgba(0,0,0,0.18)]"
@@ -2070,7 +2118,7 @@ if (rideType === "scheduled") {
                   </h2>
 
                   <p className="mt-1.5 max-w-[280px] text-[10px] leading-5 text-[#6c7280] dark:text-white/73">
-                    We're sending your request to nearby RouteX drivers.
+                    We're looking for a driver to accept your request.
                   </p>
                 </div>
 

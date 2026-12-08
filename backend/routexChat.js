@@ -1,3 +1,5 @@
+const { sendAccountPush } = require("./pushNotifications");
+
 module.exports = function registerRouteXChat(
   app,
   pool,
@@ -240,6 +242,19 @@ module.exports = function registerRouteXChat(
         }
 
         await client.query("COMMIT");
+
+        if (action === "send") {
+          void sendAccountPush({
+            role: role === "passenger" ? "driver" : "passenger",
+            accountId: role === "passenger"
+              ? booking.assigned_driver_id
+              : booking.passenger_id,
+            title: "RouteX - New message",
+            body: "You have a new message. Open RouteX to view it.",
+            type: "chat_message",
+            entityId: booking.id
+          }).catch(() => {});
+        }
 
         res.set("Cache-Control", "no-store");
 

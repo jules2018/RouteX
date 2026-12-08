@@ -4,6 +4,8 @@ console.log("SERVER VERSION: DISCOUNT TEST");
 const crypto = require("crypto");
 
 const pool = require("./db");
+const { registerPushRoutes } = require("./pushDevices");
+const { sendAccountPush } = require("./pushNotifications");
 const multer = require("multer");
 const { createClient } = require("@supabase/supabase-js");
 const fs = require("fs");
@@ -1600,6 +1602,196 @@ function authenticateRouteXMultiStopBooking(req, res, next) {
   });
 }
 
+
+
+async function notifyDriverOpportunity(kind, entityId) {
+  if (process.env.ROUTEX_PUSH_ENABLED !== "true") return;
+
+  try {
+    const isFare = kind === "fare";
+
+    const source = isFare
+      ? "public.routex_fare_requests"
+      : "public.package_deliveries";
+
+    const conditions = isFare
+      ? `
+        AND r.status = 'open'
+        AND r.expires_at > NOW()
+        AND d.current_lat IS NOT NULL
+        AND d.current_lng IS NOT NULL
+        AND (
+          (r.passenger_count IS NULL AND r.ride_category = 'normal')
+          OR (
+            d.passenger_capacity >= r.passenger_count
+            AND (
+              (r.ride_category = 'normal' AND r.passenger_count BETWEEN 1 AND 4)
+              OR (
+                r.ride_category = 'xl'
+                AND r.passenger_count BETWEEN 5 AND 6
+                AND d.xl_approved = true
+              )
+            )
+          )
+        )
+        AND (
+          6371 * ACOS(LEAST(1, GREATEST(-1,
+            COS(RADIANS(d.current_lat)) *
+            COS(RADIANS(r.pickup_lat)) *
+            COS(RADIANS(r.pickup_lng) - RADIANS(d.current_lng)) +
+            SIN(RADIANS(d.current_lat)) *
+            SIN(RADIANS(r.pickup_lat))
+          )))
+        ) <= 30
+        AND NOT EXISTS (
+          SELECT 1 FROM public.routex_driver_offers o
+          WHERE o.request_id = r.id
+            AND o.driver_id = d.id
+            AND o.status = 'rejected'
+        )
+      `
+      : `
+        AND r.status = 'pending'
+        AND r.driver_id IS NULL
+      `;
+
+    const result = await pool.query(`
+      SELECT d.id
+      FROM public.drivers d
+      JOIN ${source} r ON r.id = $1
+      WHERE d.status IN ('Available', 'Offline')
+        AND NOT EXISTS (
+          SELECT 1 FROM public.trip_bookings tb
+          WHERE tb.assigned_driver_id = d.id
+            AND tb.trip_status IN ('Accepted', 'In Progress')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.package_deliveries pd
+          WHERE pd.driver_id = d.id
+            AND pd.status IN ('accepted', 'collected', 'in_transit')
+        )
+        AND EXISTS (
+          SELECT 1 FROM public.routex_push_devices device
+          WHERE device.driver_id = d.id
+            AND device.enabled = true
+            AND device.last_seen_at > NOW() - INTERVAL '7 days'
+        )
+        ${conditions}
+    `, [entityId]);
+
+    for (let i = 0; i < result.rows.length; i += 10) {
+      await Promise.allSettled(
+        result.rows.slice(i, i + 10).map(driver =>
+          sendAccountPush({
+            role: "driver",
+            accountId: driver.id,
+            title: "RouteX - New earning opportunity!",
+            body: isFare
+              ? "A passenger submitted a fare offer. Open RouteX to respond."
+              : "A delivery is available. Open RouteX to view the request.",
+            type: isFare ? "new_fare_request" : "new_delivery",
+            entityId
+          })
+        )
+      );
+    }
+  } catch (error) {
+    console.error("OPPORTUNITY PUSH ERROR:", error.code || "delivery_failed");
+  }
+}
+
+async function notifyEligibleDriversOfBooking(bookingId, scheduled = false) {
+  if (process.env.ROUTEX_PUSH_ENABLED !== "true") return;
+
+  try {
+    const result = await pool.query(`
+      SELECT d.id
+      FROM public.drivers d
+      JOIN public.trip_bookings tb ON tb.id = $1
+      WHERE tb.booking_status = 'Waiting'
+        AND tb.assigned_driver_id IS NULL
+        AND tb.ride_type = $2
+        AND (tb.expires_at IS NULL OR tb.expires_at > NOW())
+        -- Include offline drivers without active assignments.
+        AND d.status IN ('Available', 'Offline')
+        AND d.current_lat IS NOT NULL
+        AND d.current_lng IS NOT NULL
+        AND (
+          6371 * ACOS(LEAST(1, GREATEST(-1,
+            COS(RADIANS(d.current_lat)) *
+            COS(RADIANS(tb.pickup_lat)) *
+            COS(RADIANS(tb.pickup_lng) - RADIANS(d.current_lng)) +
+            SIN(RADIANS(d.current_lat)) *
+            SIN(RADIANS(tb.pickup_lat))
+          )))
+        ) <= 30
+        AND (
+          (
+            tb.passenger_count IS NULL
+            AND tb.ride_category = 'normal'
+          )
+          OR (
+            d.passenger_capacity >= tb.passenger_count
+            AND (
+              (
+                tb.ride_category = 'normal'
+                AND tb.passenger_count BETWEEN 1 AND 4
+              )
+              OR (
+                tb.ride_category = 'xl'
+                AND tb.passenger_count BETWEEN 5 AND 6
+                AND d.xl_approved = true
+              )
+            )
+          )
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.routex_ride_cancellations rc
+          WHERE rc.booking_id = tb.id
+            AND rc.driver_id = d.id
+            AND rc.cancelled_by = 'driver'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.trip_bookings active
+          WHERE active.assigned_driver_id = d.id
+            AND active.trip_status IN ('Accepted', 'In Progress')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.package_deliveries pd
+          WHERE pd.driver_id = d.id
+            AND pd.status IN ('accepted', 'collected', 'in_transit')
+        )
+        AND EXISTS (
+          SELECT 1 FROM public.routex_push_devices device
+          WHERE device.driver_id = d.id
+            AND device.enabled = true
+            AND device.last_seen_at > NOW() - INTERVAL '7 days'
+        )
+    `, [bookingId, scheduled ? "scheduled" : "now"]);
+
+    for (let i = 0; i < result.rows.length; i += 10) {
+      await Promise.allSettled(
+        result.rows.slice(i, i + 10).map(driver =>
+          sendAccountPush({
+            role: "driver",
+            accountId: driver.id,
+            title: scheduled
+              ? "RouteX - Scheduled ride available"
+              : "RouteX - New earning opportunity!",
+            body: scheduled
+              ? "A scheduled ride is now available. Open RouteX and go online to accept it."
+              : "A new ride has been requested. Open RouteX and go online to accept it if still available.",
+            type: scheduled ? "scheduled_ride_available" : "new_ride",
+            entityId: bookingId
+          })
+        )
+      );
+    }
+  } catch (error) {
+    console.error("BOOKING PUSH FAILED:", error.code || "delivery_failed");
+  }
+}
+
 app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBooking, async (req, res) => {
   try {
     console.log("BOOKINGS ROUTE HIT");
@@ -2145,9 +2337,24 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
         const capacityAvailability = await bookingClient.query(`
           SELECT d.id
           FROM public.drivers d
-          WHERE d.status = 'Available'
-            AND d.is_online = true
-            AND d.last_online_at > NOW() - INTERVAL '30 minutes'
+          WHERE (
+            (
+              d.status = 'Available'
+              AND d.is_online = true
+              AND d.last_online_at > NOW() - INTERVAL '30 minutes'
+            )
+            OR (
+              $5::boolean = true
+              AND d.status IN ('Available', 'Offline')
+              AND EXISTS (
+                SELECT 1
+                FROM public.routex_push_devices device
+                WHERE device.driver_id = d.id
+                  AND device.enabled = true
+                  AND device.last_seen_at > NOW() - INTERVAL '7 days'
+              )
+            )
+          )
             AND d.current_lat IS NOT NULL
             AND d.current_lng IS NOT NULL
             AND ($1::integer IS NULL OR d.passenger_capacity >= $1::integer)
@@ -2181,7 +2388,12 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           bookingCapacity.passenger_count,
           bookingCapacity.ride_category,
           pickupLat,
-          pickupLng
+          pickupLng,
+          (
+            process.env.ROUTEX_PUSH_ENABLED === "true" &&
+            process.env.ROUTEX_PUSH_PUBLIC_ENABLED === "true" &&
+            process.env.ROUTEX_OFFLINE_REQUESTS_ENABLED === "true"
+          )
         ]);
 
         if (!capacityAvailability.rowCount) {
@@ -2296,6 +2508,10 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
       throw bookingError;
     } finally {
       bookingClient.release();
+    }
+
+    if (!isScheduledRide) {
+      void notifyEligibleDriversOfBooking(newBooking.id);
     }
 
     // RouteX address learning: save only after booking creation succeeds.
@@ -2533,6 +2749,28 @@ app.post("/bookings/:id/confirm-pickup-location", authenticatePackagePassenger, 
    Scheduled -> Waiting 30 minutes before pickup.
    Once released, the normal 10-minute Waiting window applies.
 ========================================================= */
+
+// ROUTEX AUTOMATIC SCHEDULED RELEASE
+let scheduledReleaseRunning = false;
+
+setInterval(async () => {
+  if (process.env.ROUTEX_PUSH_ENABLED !== "true") return;
+  if (scheduledReleaseRunning) return;
+
+  scheduledReleaseRunning = true;
+
+  try {
+    await releaseScheduledBookings();
+  } catch (error) {
+    console.error(
+      "AUTOMATIC SCHEDULED RELEASE ERROR:",
+      error.code || "release_failed"
+    );
+  } finally {
+    scheduledReleaseRunning = false;
+  }
+}, 30 * 1000);
+
 async function releaseScheduledBookings() {
   try {
     // =====================================================
@@ -2556,6 +2794,10 @@ async function releaseScheduledBookings() {
     );
 
     if (released.rows.length > 0) {
+      for (const ride of released.rows) {
+        void notifyEligibleDriversOfBooking(ride.id, true);
+      }
+
       console.log(
         `RELEASED ${released.rows.length} SCHEDULED BOOKING(S) FOR DRIVER MATCHING`,
       );
@@ -5675,6 +5917,15 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
 
     await client.query("COMMIT");
 
+    void sendAccountPush({
+      role: "passenger",
+      accountId: booking.passenger_id,
+      title: "RouteX - Ride accepted",
+      body: "Your driver has accepted your ride.",
+      type: "ride_accepted",
+      entityId: booking.id
+    }).catch(() => {});
+
     console.log(`DRIVER ${driverId} STATUS -> BUSY`);
 
     return res.json({
@@ -5971,6 +6222,19 @@ async function cancelAcceptedRouteXRide(req, res, actor) {
     ]);
 
     await client.query("COMMIT");
+
+    void sendAccountPush({
+      role: recipientType,
+      accountId: recipientId,
+      title: "RouteX - Ride update",
+      body: "Your ride has been cancelled or returned to matching. Open RouteX for details.",
+      type: "ride_cancelled",
+      entityId: bookingId
+    }).catch(() => {});
+
+    if (requeue) {
+      void notifyEligibleDriversOfBooking(bookingId);
+    }
 
     return res.json({
       message: requeue
@@ -6371,6 +6635,15 @@ app.post("/trip-requests/:id/arrived", authenticateDriver, async (req, res) => {
       });
     }
 
+    void sendAccountPush({
+      role: "passenger",
+      accountId: result.rows[0].passenger_id,
+      title: "RouteX - Driver arrived",
+      body: "Your driver has arrived.",
+      type: "driver_arrived",
+      entityId: result.rows[0].id
+    }).catch(() => {});
+
     return res.json({
       success: true,
       booking: result.rows[0]
@@ -6643,6 +6916,125 @@ app.get("/online-drivers", async (req, res) => {
   } catch (error) {
     res.status(500).json({
       error: error.message,
+    });
+  }
+});
+
+
+app.get("/ride-request-availability", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+
+  try {
+    const lat = Number(req.query.pickup_lat);
+    const lng = Number(req.query.pickup_lng);
+
+    if (
+      !req.query.pickup_lat ||
+      !req.query.pickup_lng ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lng) > 180
+    ) {
+      return res.status(400).json({
+        error: "Valid pickup coordinates are required."
+      });
+    }
+
+    let capacity;
+
+    try {
+      capacity = getRouteXRideCategory(
+        req.query.passenger_count || 1
+      );
+    } catch {
+      return res.status(400).json({
+        error: "Invalid passenger count."
+      });
+    }
+
+    if (
+      capacity.ride_category === "xl" &&
+      !isRouteXXLEnabled()
+    ) {
+      return res.status(503).json({
+        error: "RouteX XL is not available yet."
+      });
+    }
+
+    if ((
+      process.env.ROUTEX_PUSH_ENABLED !== "true" ||
+      process.env.ROUTEX_PUSH_PUBLIC_ENABLED !== "true" ||
+      process.env.ROUTEX_OFFLINE_REQUESTS_ENABLED !== "true"
+    )) {
+      return res.json({
+        push_enabled: false,
+        reachable_drivers: 0,
+        request_allowed: false
+      });
+    }
+
+    const result = await pool.query(`
+      SELECT COUNT(*)::integer AS total
+      FROM public.drivers d
+      WHERE d.status IN ('Available', 'Offline')
+        AND d.passenger_capacity >= $3::integer
+        AND ($4::text = 'normal' OR d.xl_approved = true)
+        AND d.current_lat IS NOT NULL
+        AND d.current_lng IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM public.trip_bookings tb
+          WHERE tb.assigned_driver_id = d.id
+            AND tb.trip_status IN ('Accepted', 'In Progress')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM public.package_deliveries pd
+          WHERE pd.driver_id = d.id
+            AND pd.status IN ('accepted', 'collected', 'in_transit')
+        )
+        AND EXISTS (
+          SELECT 1 FROM public.routex_push_devices device
+          WHERE device.driver_id = d.id
+            AND device.enabled = true
+            AND device.last_seen_at > NOW() - INTERVAL '7 days'
+        )
+        AND (
+          6371 * ACOS(
+            LEAST(1, GREATEST(-1,
+              COS(RADIANS($1::double precision)) *
+              COS(RADIANS(d.current_lat)) *
+              COS(
+                RADIANS(d.current_lng) -
+                RADIANS($2::double precision)
+              ) +
+              SIN(RADIANS($1::double precision)) *
+              SIN(RADIANS(d.current_lat))
+            ))
+          )
+        ) <= 30
+    `, [
+      lat,
+      lng,
+      capacity.passenger_count,
+      capacity.ride_category
+    ]);
+
+    const total = Number(result.rows[0].total);
+
+    return res.json({
+      push_enabled: true,
+      reachable_drivers: total,
+      request_allowed: total > 0
+    });
+
+  } catch (error) {
+    console.error(
+      "RIDE REQUEST AVAILABILITY:",
+      error.code || "query_failed"
+    );
+
+    return res.status(503).json({
+      error: "Ride availability temporarily unavailable."
     });
   }
 });
@@ -8376,6 +8768,8 @@ function authenticatePackagePassenger(req, res, next) {
 
 // Fare quote: a provisional estimate cannot be booked.
 // A confirmed quote includes a short-lived signed token for explicit acceptance.
+registerPushRoutes(app, authenticateDriver, authenticatePackagePassenger);
+
 app.get("/package-deliveries/calculate-fare", async (req, res) => {
   try {
     const delivery_type = req.query.delivery_type || "now";
@@ -8503,6 +8897,8 @@ app.post("/package-deliveries", authenticatePackagePassenger, async (req, res) =
       Number(dropoff_lng), parcel_description.trim(), parcel_size,
       recipient_name.trim(), recipient_phone.trim(), scheduledPickup, acceptedFare, deliveryPinHash,
     ]);
+    void notifyDriverOpportunity("delivery", result.rows[0].id);
+
     return res.status(201).json({
       message: "Package delivery request created. Save the handover PIN and share it with the recipient.", delivery: result.rows[0], delivery_pin: deliveryPin,
     });
@@ -8672,6 +9068,16 @@ app.post("/driver/package-deliveries/:id/accept", authenticateDriver, async (req
     await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`,
       [req.authenticatedDriverId]);
     await client.query("COMMIT");
+
+    void sendAccountPush({
+      role: "passenger",
+      accountId: result.rows[0].passenger_id,
+      title: "RouteX - Delivery accepted",
+      body: "A driver accepted your delivery. Open RouteX for details.",
+      type: "delivery_accepted",
+      entityId: result.rows[0].id
+    }).catch(() => {});
+
     return res.json({ message: "Delivery accepted. Navigate to the collection address.", delivery: result.rows[0] });
   } catch (error) {
     await client.query("ROLLBACK");
@@ -8908,7 +9314,11 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
         (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10,$11,$12,$13::jsonb) RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops`,
         [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops)]);
-      await client.query('COMMIT'); return res.status(201).json(result.rows[0]);
+      await client.query('COMMIT');
+
+      void notifyDriverOpportunity("fare", result.rows[0].id);
+
+      return res.status(201).json(result.rows[0]);
     } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   } catch(e) { console.error('REGIONAL FARE CREATE',e); return res.status(500).json({error:'Unable to create fare request.'}); }
 });
@@ -9424,6 +9834,16 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
                 'A driver accepted your fare. Your RouteX booking is confirmed.')
       `, [passengerId]);
       await client.query('COMMIT');
+
+      void sendAccountPush({
+        role: "passenger",
+        accountId: passengerId,
+        title: "RouteX - Fare accepted",
+        body: "A driver accepted your fare. Open RouteX to view your confirmed ride.",
+        type: "fare_accepted",
+        entityId: booking.id
+      }).catch(() => {});
+
       return res.status(201).json({
         status: 'confirmed', auto_confirmed: true, booking,
         agreed_fare: agreedFare, driver_id: d.id
@@ -9480,7 +9900,20 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
       WHERE routex_driver_offers.status IN ('superseded', 'passenger_rejected')
       RETURNING *`,[r.id,d.id,finalFare,response,response==='decline'?'rejected':'active',JSON.stringify(response==='counter' && r.intermediate_stops.length > 0 ? req.body.acknowledged_stops.map(s => ({stop_order:s.stop_order,address:s.address})) : [])]);
     if (!result.rowCount) {await client.query('ROLLBACK');return res.status(409).json({error:'You have already responded to the current passenger offer.'});}
-    await client.query('COMMIT');res.status(201).json(result.rows[0]);
+    await client.query('COMMIT');
+
+    if (response === "counter") {
+      void sendAccountPush({
+        role: "passenger",
+        accountId: r.passenger_id,
+        title: "RouteX - New counteroffer",
+        body: "A driver has submitted a counteroffer. Open RouteX to review it.",
+        type: "fare_counteroffer",
+        entityId: r.id
+      }).catch(() => {});
+    }
+
+    res.status(201).json(result.rows[0]);
   } catch(e) {await client.query('ROLLBACK');console.error(e);res.status(500).json({error:'Unable to submit response.'});} finally {client.release();}
 });
 
@@ -9899,6 +10332,16 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       VALUES ('passenger', $1, 'Driver Assigned', 'Your negotiated fare is confirmed. Your driver is on the way.')
     `, [req.farePassengerId]);
     await client.query('COMMIT');
+
+    void sendAccountPush({
+      role: "driver",
+      accountId: driverId,
+      title: "RouteX - Offer accepted",
+      body: "The passenger accepted your offer. Open RouteX to view your ride.",
+      type: "driver_offer_accepted",
+      entityId: booking.id
+    }).catch(() => {});
+
     return res.status(201).json({ booking, agreed_fare: agreedFare, driver_id: driverId });
   } catch (error) {
     await client.query('ROLLBACK');
