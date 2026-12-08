@@ -65,20 +65,20 @@ const dayNames = [
 
 const transportIconColors: Record<string, {background:string; color:string}> = {
   "Start date": {
-    background:"linear-gradient(145deg,#f0f2ff,#d8dfff)",
-    color:"#5965c4"
+    background:"var(--rx-monthly-icon-blue)",
+    color:"var(--rx-monthly-blue)"
   },
   "Passengers": {
-    background:"linear-gradient(145deg,#fff1e7,#f8d9c4)",
-    color:"#dc793b"
+    background:"var(--rx-monthly-icon-orange)",
+    color:"var(--rx-monthly-orange)"
   },
   "Schedule": {
-    background:"linear-gradient(145deg,#eafaf2,#cce8dc)",
-    color:"#278e70"
+    background:"var(--rx-monthly-icon-green)",
+    color:"var(--rx-monthly-green)"
   },
   "Travel days": {
-    background:"linear-gradient(145deg,#f7efff,#e5d4f3)",
-    color:"#9560bb"
+    background:"var(--rx-monthly-icon-purple)",
+    color:"var(--rx-monthly-purple)"
   }
 };
 
@@ -281,7 +281,7 @@ export default function MonthlyTransportPanel({
   );
 
   const panel = "rounded-[22px] border border-white/60 bg-[#edf0f4] p-4 shadow-[7px_7px_15px_#cbd0d8,-7px_-7px_15px_#ffffff] dark:border-white/5 dark:bg-[#252830] dark:shadow-[7px_7px_15px_#191b21,-5px_-5px_12px_#323640]";
-  const button = "w-full rounded-[16px] bg-[linear-gradient(125deg,#233653_0%,#53658e_42%,#8d779e_76%,#bd7d88_100%)] px-4 py-3.5 text-[12px] font-medium text-white shadow-[5px_5px_12px_#53658e40,-4px_-4px_10px_#ffffff90,inset_1px_1px_2px_#ffffff40] transition-all active:scale-[0.985] disabled:opacity-60 disabled:cursor-not-allowed";
+  const button = "w-full rounded-[16px] bg-[linear-gradient(125deg,#233653_0%,#53658e_42%,#8d779e_76%,#bd7d88_100%)] px-4 py-3.5 text-[12px] font-medium text-white shadow-[5px_5px_12px_#53658e40,-4px_-4px_10px_#ffffff90,inset_1px_1px_2px_#ffffff40] dark:shadow-none transition-all active:scale-[0.985] disabled:opacity-60 disabled:cursor-not-allowed";
   const input = "w-full rounded-[15px] border border-transparent bg-[#edf0f4] px-3 py-3 text-sm shadow-[inset_4px_4px_9px_#cbd0d8,inset_-4px_-4px_9px_#ffffff] outline-none focus:ring-2 focus:ring-orange-400/50 dark:bg-[#22252d] dark:shadow-[inset_4px_4px_9px_#191b21,inset_-4px_-4px_9px_#30343d]";
 
   return (
@@ -317,11 +317,11 @@ className="rounded-xl px-2 py-3 text-[11px] font-medium transition-all active:sc
 style={{
   background:customerView === id
     ? "linear-gradient(125deg,#233653 0%,#53658e 42%,#8d779e 76%,#bd7d88 100%)"
-    : "linear-gradient(135deg,#f6f7fc,#dce2ef)",
-  color:customerView === id ? "#ffffff" : "#52658e",
+    : "var(--rx-monthly-button-bg)",
+  color:customerView === id ? "#ffffff" : "var(--rx-monthly-text)",
   boxShadow:customerView === id
     ? "4px 4px 10px #53658e35"
-    : "5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"
+    : "var(--rx-monthly-shadow)"
 }}
 
             >
@@ -383,9 +383,9 @@ style={{
             <button
               className="rounded-full px-4 py-2 text-[11px] font-medium active:scale-[0.98]"
     style={{
-      background:"linear-gradient(135deg,#f6f7fc,#dce2ef)",
-      color:"#52658e",
-      boxShadow:"5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"
+      background:"var(--rx-monthly-button-bg)",
+      color:"var(--rx-monthly-text)",
+      boxShadow:"var(--rx-monthly-shadow)"
     }}
               onClick={() => void load()}
             >
@@ -548,8 +548,8 @@ style={{
         <div key={info.label} className="flex items-start gap-3">
           <div className="rx-surface shrink-0 rounded-xl" style={{
             width:34,height:34,
-            background:transportIconColors[info.label]?.background || "#e9edf5",
-            boxShadow:"5px 5px 10px #b9c2d0,-5px -5px 10px #ffffff",
+            background:transportIconColors[info.label]?.background || "var(--rx-monthly-soft-bg)",
+            boxShadow:"var(--rx-monthly-shadow)",
             display:"grid",placeItems:"center",color:transportIconColors[info.label]?.color || "#368c91"
           }}>
             <svg width="18" height="18" viewBox="0 0 24 24"
@@ -712,9 +712,9 @@ style={{
         rel="noopener noreferrer"
         className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl px-3 py-3 text-[12px] font-medium transition-all active:scale-[0.98]"
         style={{
-          background:"linear-gradient(145deg,#e7f7ed,#c9e7d6)",
+          background:"var(--rx-monthly-icon-green)",
           color:"#16834b",
-          boxShadow:"4px 4px 9px #b9c2d080,-4px -4px 9px #ffffff90"
+          boxShadow:"var(--rx-monthly-shadow)"
         }}
       >
         <svg width="19" height="19" viewBox="0 0 24 24"
@@ -839,9 +839,9 @@ style={{
                   onClick={() => void load()}
                   className="rounded-full px-4 py-2 text-[11px] font-medium active:scale-[0.98]"
     style={{
-      background:"linear-gradient(135deg,#f6f7fc,#dce2ef)",
-      color:"#52658e",
-      boxShadow:"5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"
+      background:"var(--rx-monthly-button-bg)",
+      color:"var(--rx-monthly-text)",
+      boxShadow:"var(--rx-monthly-shadow)"
     }}
                 >
                   Refresh
@@ -933,8 +933,8 @@ style={{
         <div key={info.label} className="flex items-start gap-3">
           <div className="rx-surface shrink-0 rounded-xl" style={{
             width:34,height:34,
-            background:transportIconColors[info.label]?.background || "#e9edf5",
-            boxShadow:"5px 5px 10px #b9c2d0,-5px -5px 10px #ffffff",
+            background:transportIconColors[info.label]?.background || "var(--rx-monthly-soft-bg)",
+            boxShadow:"var(--rx-monthly-shadow)",
             display:"grid",placeItems:"center",color:transportIconColors[info.label]?.color || "#368c91"
           }}>
             <svg width="18" height="18" viewBox="0 0 24 24"
@@ -1171,7 +1171,7 @@ style={{
               className="rounded-xl px-4 py-2.5 text-[11px] font-medium text-white active:scale-[0.98] disabled:opacity-60"
               style={{
                 background:"linear-gradient(125deg,#233653 0%,#53658e 42%,#8d779e 76%,#bd7d88 100%)",
-                boxShadow:"6px 6px 12px #53658e55,-4px -4px 10px #ffffff90,inset 1px 1px 2px #ffffff40"
+                boxShadow:"var(--rx-monthly-shadow)"
               }}
             >
               {editingOffers[item.id] ? "Close editor" : "Edit offer"}

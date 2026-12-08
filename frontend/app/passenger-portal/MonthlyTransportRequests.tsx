@@ -39,20 +39,20 @@ const labels: Record<string,string> = {
 
 const transportIconColors: Record<string, {background:string; color:string}> = {
   "Start date": {
-    background:"linear-gradient(145deg,#f0f2ff,#d8dfff)",
-    color:"#5965c4"
+    background:"var(--rx-monthly-icon-blue)",
+    color:"var(--rx-monthly-blue)"
   },
   "Passengers": {
-    background:"linear-gradient(145deg,#fff1e7,#f8d9c4)",
-    color:"#dc793b"
+    background:"var(--rx-monthly-icon-orange)",
+    color:"var(--rx-monthly-orange)"
   },
   "Schedule": {
-    background:"linear-gradient(145deg,#eafaf2,#cce8dc)",
-    color:"#278e70"
+    background:"var(--rx-monthly-icon-green)",
+    color:"var(--rx-monthly-green)"
   },
   "Travel days": {
-    background:"linear-gradient(145deg,#f7efff,#e5d4f3)",
-    color:"#9560bb"
+    background:"var(--rx-monthly-icon-purple)",
+    color:"var(--rx-monthly-purple)"
   }
 };
 
@@ -201,8 +201,8 @@ export default function MonthlyTransportRequests({
               r.driver_name && (
                 <div className="mb-4 flex items-center gap-3 rounded-2xl p-3"
                     style={{
-                        background:"linear-gradient(135deg,#e5eaf3,#f4f5f9)",
-                        boxShadow:"4px 4px 9px #cbd0d8,-4px -4px 9px #ffffff"
+                        background:"var(--rx-monthly-soft-bg)",
+                        boxShadow:"var(--rx-monthly-shadow)"
                     }}>
 
                     <div className="h-14 w-14 shrink-0 overflow-hidden rounded-full"
@@ -293,8 +293,8 @@ export default function MonthlyTransportRequests({
                         <div className="rx-surface shrink-0 rounded-xl"
                             style={{
                                 width:34,height:34,
-    background:transportIconColors[item.label]?.background || "#e9edf5",
-    boxShadow:"4px 4px 9px #b9c2d080,-4px -4px 9px #ffffff90",
+    background:transportIconColors[item.label]?.background || "var(--rx-monthly-soft-bg)",
+    boxShadow:"var(--rx-monthly-shadow)",
                                 display:"grid",placeItems:"center",
                                 color:transportIconColors[item.label]?.color || "#368c91"
                             }}>
@@ -334,7 +334,7 @@ export default function MonthlyTransportRequests({
                 </div>
 
                 <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-medium" style={{color:"#53658e"}}>
+                    <span className="text-[11px] font-medium" style={{color:"var(--rx-monthly-text)"}}>
                         {r.offer_count} {r.offer_count === 1 ? "offer" : "offers"}
                     </span>
                     <span
@@ -343,9 +343,9 @@ export default function MonthlyTransportRequests({
                         title={r.offer_count + " driver offers"}
                         className="relative flex h-10 w-10 items-center justify-center rounded-full"
                         style={{
-                            background:"linear-gradient(145deg,#f2f5fb,#e0e6f0)",
-                            boxShadow:"5px 5px 10px #bdc6d580,-5px -5px 10px #ffffff",
-                            color:"#53658e"
+                            background:"var(--rx-monthly-button-bg)",
+                            boxShadow:"var(--rx-monthly-shadow)",
+                            color:"var(--rx-monthly-text)"
                         }}
                     >
                         <svg width="20" height="20" viewBox="0 0 24 24"
@@ -379,9 +379,9 @@ export default function MonthlyTransportRequests({
                 )}
                 className="rx-surface flex w-full items-center justify-between rounded-xl px-4 py-3 text-[12px] font-medium"
                 style={{
-                    background:"linear-gradient(135deg,#f6f7fc,#dce2ef)",
-                    color:"#52658e",
-                    boxShadow:"5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90"
+                    background:"var(--rx-monthly-button-bg)",
+                    color:"var(--rx-monthly-text)",
+                    boxShadow:"var(--rx-monthly-shadow)"
                 }}>
                 <span>
                     {expandedRequest === r.id
@@ -432,9 +432,9 @@ export default function MonthlyTransportRequests({
     {["confirmed", "active"].includes(r.request_status) && (
   <div className="mt-3 flex items-start gap-3 rounded-2xl p-4"
     style={{
-      background:"linear-gradient(145deg,#edf2fa,#dce4f2)",
-      color:"#53658e",
-      boxShadow:"4px 4px 9px #b9c2d080,-4px -4px 9px #ffffff90"
+      background:"var(--rx-monthly-button-bg)",
+      color:"var(--rx-monthly-text)",
+      boxShadow:"var(--rx-monthly-shadow)"
     }}>
     <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/60">
       <svg width="20" height="20" viewBox="0 0 24 24"
