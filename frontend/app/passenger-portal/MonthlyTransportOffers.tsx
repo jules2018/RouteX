@@ -195,8 +195,8 @@ export default function MonthlyTransportOffers({
                         <div className="flex items-center gap-3">
                             <div className="rx-surface grid h-9 w-9 shrink-0 place-items-center rounded-xl"
                                 style={{
-                                    background:"linear-gradient(145deg,#ffffff,#dce1ef)",
-                                    color:"#7769a5"
+                                    background:"var(--rx-monthly-button-bg)",
+                                    color:"var(--rx-monthly-purple)"
                                 }}>
                                 <svg width="18" height="18"
                                     viewBox="0 0 24 24" fill="none"

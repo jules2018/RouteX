@@ -322,4 +322,172 @@ body{font-size:13px}
 .notice{font-size:11px;padding:11px}
 @media(max-width:750px){.layout{grid-template-columns:1fr}.surface{padding:17px}}
 @media(max-width:480px){.choices{grid-template-columns:repeat(2,minmax(0,1fr))}.choice{min-height:110px;padding:11px}.choice strong{font-size:12px}.choice small{font-size:10px}.hero h1{font-size:29px}.hero{padding:20px}.two{grid-template-columns:1fr}}
+
+
+/* RouteX monthly request dark theme */
+
+.dark .rx-monthly {
+    --ink: #f1f5f9;
+    --muted: #b4bfce;
+    --bg: #252a34;
+    --shadow: 0 5px 16px #11131855;
+    --inset: inset 2px 2px 6px #11131855;
+    color: var(--ink);
+    color-scheme: dark;
+}
+
+.dark .rx-monthly .surface {
+    background: #252a34;
+    border: 1px solid #ffffff12;
+    box-shadow: var(--shadow);
+}
+
+.dark .rx-monthly h2,
+.dark .rx-monthly h3,
+.dark .rx-monthly strong,
+.dark .rx-monthly label,
+.dark .rx-monthly .mini b {
+    color: #f1f5f9;
+}
+
+.dark .rx-monthly .sub,
+.dark .rx-monthly .choice small,
+.dark .rx-monthly .mini small,
+.dark .rx-monthly .footer {
+    color: #b4bfce;
+}
+
+.dark .rx-monthly .eyebrow {
+    color: #ffad75;
+}
+
+.dark .rx-monthly .step {
+    background: #414958;
+}
+
+.dark .rx-monthly .step.active {
+    background: var(--orange);
+}
+
+.dark .rx-monthly .choice {
+    background: #303644;
+    border: 1px solid #424b5b;
+    color: #f1f5f9;
+    box-shadow: 0 3px 8px #11131840;
+}
+
+.dark .rx-monthly .choice.selected {
+    background: #39332f;
+    border: 2px solid #ff8a45;
+    box-shadow: none;
+}
+
+.dark .rx-monthly .field input,
+.dark .rx-monthly .field select,
+.dark .rx-monthly .schedule-notes {
+    background: #1b2029;
+    border: 1px solid #414958;
+    color: #f1f5f9;
+    box-shadow: var(--inset);
+}
+
+.dark .rx-monthly input::placeholder,
+.dark .rx-monthly textarea::placeholder {
+    color: #a0aabd;
+    opacity: 1;
+}
+
+.dark .rx-monthly select option {
+    background: #252a34;
+    color: #f1f5f9;
+}
+
+.dark .rx-monthly .date-center {
+    background: #1b2029;
+    box-shadow: var(--inset);
+}
+
+.dark .rx-monthly .date-center small,
+.dark .rx-monthly .hint15 {
+    color: #b4bfce;
+}
+
+.dark .rx-monthly .date-arrow,
+.dark .rx-monthly .time-arrow,
+.dark .rx-monthly .secondary,
+.dark .rx-monthly .day {
+    background: #343b49;
+    color: #e2e8f0;
+    border: 1px solid #ffffff12;
+    box-shadow: 0 3px 8px #11131840;
+}
+
+.dark .rx-monthly .day.selected {
+    background: #ff711c;
+    color: #17191f;
+    border-color: #ff9a61;
+    box-shadow: none;
+}
+
+.dark .rx-monthly .shift-card,
+.dark .rx-monthly .shift-review {
+    background: #20252e;
+    border-color: #414958;
+    box-shadow: none;
+}
+
+.dark .rx-monthly .shift-heading {
+    color: #f1f5f9;
+}
+
+.dark .rx-monthly .review,
+.dark .rx-monthly .notice {
+    background: #1d2531;
+    color: #cbd5e1;
+    box-shadow: none;
+}
+
+.dark .rx-monthly .mini {
+    border-color: #ffffff15;
+}
+
+.dark .rx-monthly .consent {
+    color: #cbd5e1;
+}
+
+.dark .rx-monthly .consent a {
+    color: #ffad75;
+    text-decoration: underline;
+}
+
+.dark .rx-monthly .error {
+    color: #fca5a5;
+}
+
+.dark .rx-monthly .success .check {
+    background: #203d30;
+    color: #86efac;
+    box-shadow: none;
+}
+
+.dark .rx-monthly .hero {
+    box-shadow: 0 5px 18px #11131855;
+}
+
+.dark .rx-monthly .primary {
+    color: #17191f;
+    box-shadow: 0 4px 12px #ff711c25;
+}
+
+.dark .rx-monthly .pill {
+    background: #303644;
+    border-color: #414958;
+    color: #e2e8f0;
+}
+
+.dark .rx-monthly button:disabled {
+    opacity: .5;
+    cursor: not-allowed;
+}
+
 `;

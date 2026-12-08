@@ -53,3 +53,35 @@ body {
   font-family: Arial, Helvetica, sans-serif;
   transition: background-color 0.25s ease, color 0.25s ease;
 }
+
+
+/* RouteX monthly transport adaptive theme */
+:root {
+  --rx-monthly-button-bg: linear-gradient(135deg,#f6f7fc,#dce2ef);
+  --rx-monthly-soft-bg: linear-gradient(135deg,#e5eaf3,#f4f5f9);
+  --rx-monthly-text: #52658e;
+  --rx-monthly-shadow: 5px 5px 11px #b9c2d080,-5px -5px 11px #ffffff90;
+  --rx-monthly-icon-blue: linear-gradient(145deg,#f0f2ff,#d8dfff);
+  --rx-monthly-icon-orange: linear-gradient(145deg,#fff1e7,#f8d9c4);
+  --rx-monthly-icon-green: linear-gradient(145deg,#eafaf2,#cce8dc);
+  --rx-monthly-icon-purple: linear-gradient(145deg,#f7efff,#e5d4f3);
+  --rx-monthly-blue: #5965c4;
+  --rx-monthly-orange: #dc793b;
+  --rx-monthly-green: #278e70;
+  --rx-monthly-purple: #9560bb;
+}
+
+:root.dark {
+  --rx-monthly-button-bg: linear-gradient(135deg,#343b49,#292e39);
+  --rx-monthly-soft-bg: linear-gradient(135deg,#303746,#252a34);
+  --rx-monthly-text: #cbd5e1;
+  --rx-monthly-shadow: 3px 3px 8px #11131870;
+  --rx-monthly-icon-blue: #303953;
+  --rx-monthly-icon-orange: #49372e;
+  --rx-monthly-icon-green: #263e37;
+  --rx-monthly-icon-purple: #3d304d;
+  --rx-monthly-blue: #a5b4fc;
+  --rx-monthly-orange: #fdba74;
+  --rx-monthly-green: #86efac;
+  --rx-monthly-purple: #d8b4fe;
+}
