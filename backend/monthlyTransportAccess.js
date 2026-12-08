@@ -1,6 +1,22 @@
 function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, requireRouteXAdmin, authenticatePassenger) {
   const termsVersion = "2.0";
 
+  const selectedPlusCondition = (driverExpression) => `
+    EXISTS (
+      SELECT 1
+      FROM public.driver_memberships dm
+      JOIN public.driver_membership_plans dp
+        ON dp.plan_code = dm.plan_code
+      WHERE dm.driver_id = ${driverExpression}
+        AND dm.plan_code = 'plus'
+        AND dp.active = true
+        AND dp.monthly_transport_access = true
+        AND dm.status IN ('pending', 'active', 'grace')
+        AND (now() AT TIME ZONE 'Africa/Johannesburg')::date
+            BETWEEN dm.start_date AND dm.end_date
+    )
+  `;
+
   const handle = (fn) => async (req, res) => {
     try {
       res.set("Cache-Control", "no-store");
@@ -46,7 +62,25 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
         WHERE driver_id = $1
       `, [req.authenticatedDriverId]);
 
+      const planAccess = await pool.query(`
+        SELECT ${selectedPlusCondition("$1")} AS plus_selected
+      `, [req.authenticatedDriverId]);
+
+      const currentMembership = membership.rows[0];
+      const plusSelected = planAccess.rows[0]?.plus_selected === true;
+
+      const canSubmitOffers =
+        plusSelected &&
+        settings.rows[0]?.enabled === true &&
+        settings.rows[0]?.enforcement_enabled === false &&
+        eligibility.rows[0]?.eligibility_status === "Eligible" &&
+        ["pending", "active", "grace"].includes(currentMembership?.status) &&
+        currentMembership?.agreement_version === termsVersion &&
+        Boolean(currentMembership?.agreement_accepted_at);
+
       res.json({
+        plus_selected: plusSelected,
+        can_submit_offers: canSubmitOffers,
         eligibility: eligibility.rows[0] || {
           approval_status: "pending",
           eligibility_status: "Approval required"
@@ -85,6 +119,7 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
           AND s.enabled = true
           AND p.plan_code = 'plus'
           AND p.active = true
+          AND ${selectedPlusCondition("d.id")}
           AND EXISTS (
             SELECT 1
             FROM public.monthly_transport_driver_eligibility e
@@ -248,6 +283,7 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
             AND m.status IN ('pending', 'active', 'grace')
             AND m.agreement_version = $5
             AND m.agreement_accepted_at IS NOT NULL
+            AND ${selectedPlusCondition("m.driver_id")}
             AND EXISTS (
               SELECT 1
               FROM public.monthly_transport_driver_eligibility e
@@ -636,6 +672,7 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
             AND m.status IN ('pending','active','grace')
             AND m.agreement_version = $4
             AND m.agreement_accepted_at IS NOT NULL
+            AND ${selectedPlusCondition("m.driver_id")}
             AND EXISTS (
               SELECT 1
               FROM public.monthly_transport_driver_eligibility e
@@ -851,6 +888,7 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
             AND m.status IN ('pending','active','grace')
             AND m.agreement_version = $4
             AND m.agreement_accepted_at IS NOT NULL
+            AND ${selectedPlusCondition("m.driver_id")}
             AND EXISTS (
               SELECT 1
               FROM public.monthly_transport_driver_eligibility e
