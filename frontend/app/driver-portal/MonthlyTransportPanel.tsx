@@ -42,6 +42,8 @@ type ConfirmedCustomer = Omit<
 };
 
 type Overview = {
+  plus_selected?: boolean;
+  can_submit_offers?: boolean;
   settings: {
     monthly_fee: string;
     enabled: boolean;
@@ -767,6 +769,23 @@ style={{
                 Monthly transport opportunities are not open yet.
               </p>
             </div>
+          ) : (customerView !== "opportunities" && overview.plus_selected !== true) ? (
+            <div className={panel}>
+              <h3 className="font-semibold">RouteX Plus required</h3>
+              <p className="mt-2 text-sm opacity-80">
+                Select or upgrade to RouteX Plus under Membership to submit monthly transport offers.
+              </p>
+              <p className="mt-2 text-xs opacity-70">
+                You can browse opportunities before upgrading. Once you select Plus and accept the programme terms, you can submit offers before paying.
+              </p>
+              <button
+                type="button"
+                className={button}
+                onClick={() => setCustomerView("opportunities")}
+              >
+                Browse opportunities
+              </button>
+            </div>
           ) : (customerView !== "opportunities" && (!overview.membership || overview.membership.agreement_version !== overview.agreement_version)) ? (
             <div className={panel}>
               <h3 className="font-semibold">
@@ -1046,7 +1065,7 @@ style={{
   </div>
 
   <div className="px-4 pb-4">
-{(!overview.membership || overview.membership.agreement_version !== overview.agreement_version) && (
+{overview.plus_selected === true && (!overview.membership || overview.membership.agreement_version !== overview.agreement_version) && (
   <button
     type="button"
     className={button}
@@ -1056,28 +1075,38 @@ style={{
   </button>
 )}
 
-{overview.membership &&
- overview.membership.agreement_version === overview.agreement_version &&
- (!item.offer_status || (item.offer_status === "pending" && editingOffers[item.id])) && (
+{overview.plus_selected !== true && (
+          <div className="rounded-xl bg-slate-100 dark:bg-slate-800 p-3 text-xs text-slate-700 dark:text-slate-200">
+            Upgrade to RouteX Plus under Membership to submit monthly transport offers.
+          </div>
+        )}
+
+        {overview.can_submit_offers === true && (!item.offer_status || (item.offer_status === "pending" && editingOffers[item.id])) && (
                     <div className="space-y-2.5">
                       <label className="block text-[11px] font-medium">
                         Your monthly fare (R)
                       </label>
 
                       <input
-                        className="w-full rounded-xl bg-[#edf0f4] dark:bg-[#22252d] px-3 py-2.5 text-[12px] shadow-[inset_3px_3px_7px_#cbd0d8,inset_-3px_-3px_7px_#ffffff] dark:shadow-none outline-none focus:ring-2 focus:ring-[#53658e]/40"
+                        className="w-full rounded-xl bg-[#edf0f4] dark:bg-[#22252d] px-3 py-2.5 text-[12px] text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 shadow-[inset_3px_3px_7px_#cbd0d8,inset_-3px_-3px_7px_#ffffff] dark:shadow-none outline-none focus:ring-2 focus:ring-[#53658e]/40"
                         inputMode="decimal"
-                        placeholder="Enter monthly fare"
+                        aria-label="Your monthly fare in rand"
+                        placeholder="e.g. 850"
                         value={fares[item.id] ?? item.my_offer ?? ""}
                         onChange={e => setFares(old => ({
                           ...old, [item.id]: e.target.value
                         }))}
                       />
 
+                      <label className="block text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                        Message to passenger (optional)
+                      </label>
+
                       <textarea rows={2}
-                        className="w-full rounded-xl bg-[#edf0f4] dark:bg-[#22252d] px-3 py-2.5 text-[12px] shadow-[inset_3px_3px_7px_#cbd0d8,inset_-3px_-3px_7px_#ffffff] dark:shadow-none outline-none focus:ring-2 focus:ring-[#53658e]/40"
+                        className="w-full rounded-xl bg-[#edf0f4] dark:bg-[#22252d] px-3 py-2.5 text-[12px] text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 shadow-[inset_3px_3px_7px_#cbd0d8,inset_-3px_-3px_7px_#ffffff] dark:shadow-none outline-none focus:ring-2 focus:ring-[#53658e]/40"
                         maxLength={500}
-                        placeholder="Optional message about your offer"
+                        aria-label="Optional message to passenger"
+                        placeholder="Add details about your offer"
                         value={messages[item.id] || ""}
                         onChange={e => setMessages(old => ({
                           ...old, [item.id]: e.target.value
@@ -1132,7 +1161,7 @@ style={{
             </p>
           </div>
 
-          {item.offer_status === "pending" && (
+          {overview.can_submit_offers === true && item.offer_status === "pending" && (
             <button
               type="button"
               disabled={!!busy}

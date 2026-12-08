@@ -8292,36 +8292,43 @@ async function calculatePackageDeliveryFare({
     : new Date();
 
   const routeFare = await calculateRouteXFare({
+    passengerPricing: true,
     pickup_area, dropoff_area, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng,
   });
-  const nightPricing = calculateRouteXNightFare(Number(routeFare.fare), pickupAt);
+  const nightPricing = calculateRouteXNightFare(Number(routeFare.fare), pickupAt, true);
 
-  let pickupEstimate = null;
-  let pickupFeeAvailable = delivery_type === "scheduled";
+  // Driver availability is independent of delivery pricing.
+  let driverAvailable = delivery_type === "scheduled";
+
   if (delivery_type === "now") {
-    try {
-      pickupEstimate = await calculateRouteXPickupDistance(
-        Number(pickup_lat), Number(pickup_lng)
-      );
-      pickupFeeAvailable = true;
-    } catch (error) {
-      // Only lack of a pickup estimate produces a provisional fare.
-      // Database errors and all other unexpected errors must still fail.
-      if (error.statusCode !== 503) throw error;
-      console.warn("PACKAGE DELIVERY: Pickup estimate unavailable:", error.message);
-    }
+    const availability = await pool.query(`
+      SELECT EXISTS (
+        SELECT 1
+        FROM public.drivers d
+        WHERE d.status = 'Available'
+          AND d.is_online = true
+          AND d.last_online_at > NOW() - INTERVAL '30 minutes'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.trip_bookings tb
+            WHERE tb.assigned_driver_id = d.id
+              AND tb.trip_status IN ('Accepted', 'In Progress')
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM public.package_deliveries pd
+            WHERE pd.driver_id = d.id
+              AND pd.status IN ('accepted', 'collected', 'in_transit')
+          )
+      ) AS available
+    `);
+
+    driverAvailable = availability.rows[0]?.available === true;
   }
 
-  const isLongOutOfTown = routeFare.pricing_method === "distance" &&
-    Number(routeFare.out_of_town_fee) > 0 && Number(routeFare.distance_km) > 20;
-  // Scheduled parcel deliveries have a fixed R5 collection fee.
-  // Preserve the existing long out-of-town pickup-fee exemption.
-  const pickupSurcharge = isLongOutOfTown
-    ? 0
-    : delivery_type === "scheduled"
-      ? 5
-      : Number(pickupEstimate?.surcharge ?? 0);
-  const fareAmount = Number(nightPricing.journey_fare) + pickupSurcharge;
+  // Collection surcharges are disabled.
+  const pickupSurcharge = 0;
+  const fareAmount = Number(nightPricing.journey_fare);
   if (!Number.isFinite(fareAmount) || fareAmount <= 0) {
     const error = new Error("Unable to calculate delivery fare.");
     error.statusCode = 400;
@@ -8336,10 +8343,10 @@ async function calculatePackageDeliveryFare({
     night_minimum_fare: nightPricing.night_minimum_fare,
     journey_fare: nightPricing.journey_fare,
     pickup_surcharge: pickupSurcharge,
-    pickup_distance_km: pickupEstimate?.distance_km ?? null,
-    quote_status: pickupFeeAvailable ? "confirmed" : "provisional",
-    pickup_fee_available: pickupFeeAvailable,
-    booking_allowed: pickupFeeAvailable,
+    pickup_distance_km: null,
+    quote_status: driverAvailable ? "confirmed" : "provisional",
+    pickup_fee_available: driverAvailable,
+    booking_allowed: driverAvailable,
     fare_amount: fareAmount,
     currency: "ZAR",
   };
@@ -8465,7 +8472,7 @@ app.post("/package-deliveries", authenticatePackagePassenger, async (req, res) =
     });
     if (!deliveryFare.booking_allowed) {
       return res.status(409).json({
-        error: "No driver is available to confirm the collection fee. Please try again later.",
+        error: "No driver is currently available for an immediate delivery. Please try again later or schedule a delivery.",
         quote_status: "provisional", estimated_fare: deliveryFare.fare_amount,
       });
     }
