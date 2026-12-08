@@ -1,3 +1,5 @@
+const { sendAccountPush } = require("./pushNotifications");
+
 function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, requireRouteXAdmin, authenticatePassenger) {
   const termsVersion = "2.0";
 
@@ -334,7 +336,24 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
           });
         }
 
+        const pushRecipient = await client.query(
+          "SELECT passenger_id FROM public.monthly_transport_interests WHERE id = $1",
+          [id]
+        );
+
         await client.query("COMMIT");
+
+        if (pushRecipient.rows[0]?.passenger_id) {
+          void sendAccountPush({
+            role: "passenger",
+            accountId: pushRecipient.rows[0].passenger_id,
+            title: "RouteX - Monthly transport offer",
+            body: "A driver submitted a monthly transport offer. Open RouteX to review it.",
+            type: "monthly_offer",
+            entityId: result.rows[0].id
+          }).catch(() => {});
+        }
+
         res.json(result.rows[0]);
 
       } catch (error) {
@@ -772,6 +791,15 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
 
         await client.query("COMMIT");
 
+        void sendAccountPush({
+          role: "driver",
+          accountId: assignment.rows[0].driver_id,
+          title: "RouteX - Monthly offer accepted",
+          body: "Your monthly transport offer has been accepted. Open RouteX for details.",
+          type: "monthly_offer_accepted",
+          entityId: assignment.rows[0].id
+        }).catch(() => {});
+
         res.status(201).json({
           success: true,
           assignment: assignment.rows[0]
@@ -988,6 +1016,15 @@ function registerMonthlyTransportAccessRoutes(app, pool, authenticateDriver, req
         `, [interestId]);
 
         await client.query("COMMIT");
+
+        void sendAccountPush({
+          role: "driver",
+          accountId: assignment.rows[0].driver_id,
+          title: "RouteX - Monthly offer accepted",
+          body: "Your monthly transport offer has been accepted. Open RouteX for details.",
+          type: "monthly_offer_accepted",
+          entityId: assignment.rows[0].id
+        }).catch(() => {});
 
         res.status(201).json({
           success: true,
