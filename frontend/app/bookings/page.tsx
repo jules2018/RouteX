@@ -50,9 +50,9 @@ function localDateString(date: Date) {
 }
 
 function getEarliestScheduledRide() {
-  const date = new Date(Date.now() + 30 * 60 * 1000);
+  const date = new Date(Date.now() + 5 * 60 * 1000);
 
-  const roundedMinutes = Math.ceil(date.getMinutes() / 15) * 15;
+  const roundedMinutes = Math.ceil((date.getMinutes() + (date.getSeconds() || date.getMilliseconds() ? 1 : 0)) / 5) * 5;
 
   if (roundedMinutes >= 60) {
     date.setHours(date.getHours() + 1, 0, 0, 0);
@@ -973,7 +973,7 @@ if (rideType === "scheduled") {
 
     current.setMinutes(current.getMinutes() + minutes);
 
-    const minimum = new Date(Date.now() + 30 * 60 * 1000);
+    const minimum = new Date(Date.now() + 5 * 60 * 1000);
 
     if (current < minimum) {
       const earliest = getEarliestScheduledRide();
@@ -1009,7 +1009,7 @@ if (rideType === "scheduled") {
   const scheduledTimeIsValid =
     rideType === "now" ||
     (!Number.isNaN(scheduledDateTime.getTime()) &&
-      scheduledDateTime.getTime() >= Date.now() + 30 * 60 * 1000);
+      scheduledDateTime.getTime() >= Date.now() + 5 * 60 * 1000);
 
   const canBook =
     Boolean(selectedPickup) &&
@@ -1231,7 +1231,7 @@ if (rideType === "scheduled") {
       showAppPopup(
         "Choose a later time",
 
-        "Scheduled rides must be booked at least 30 minutes before pickup.",
+        "Scheduled rides must be booked at least 5 minutes before pickup.",
 
         "error",
       );
@@ -1728,7 +1728,7 @@ if (rideType === "scheduled") {
                     </p>
 
                     <p className="text-[8px] font-medium text-[#6c7280] dark:text-white/58">
-                      15 min intervals
+                      5 min intervals
                     </p>
                   </div>
 
@@ -1736,7 +1736,7 @@ if (rideType === "scheduled") {
                     <button
                       type="button"
 
-                      onClick={() => changeScheduledTime(-15)}
+                      onClick={() => changeScheduledTime(-5)}
 
                       className="
 
@@ -1776,7 +1776,7 @@ if (rideType === "scheduled") {
 
 "
 
-                      aria-label="15 minutes earlier"
+                      aria-label="5 minutes earlier"
                     >
                       −
                     </button>
@@ -1788,7 +1788,7 @@ if (rideType === "scheduled") {
                     <button
                       type="button"
 
-                      onClick={() => changeScheduledTime(15)}
+                      onClick={() => changeScheduledTime(5)}
 
                       className="
 
@@ -1828,14 +1828,14 @@ if (rideType === "scheduled") {
 
 "
 
-                      aria-label="15 minutes later"
+                      aria-label="5 minutes later"
                     >
                       +
                     </button>
                   </div>
                 </div>
 
-                {/* 30 MINUTE NOTICE */}
+                {/* 5 MINUTE NOTICE */}
 
                 <div
                   className="
@@ -1861,18 +1861,18 @@ if (rideType === "scheduled") {
   "
                 >
                   <p className="text-[10px] font-bold text-[#202c40] dark:text-[#f5f6f8]">
-                    Schedule at least 30 minutes ahead
+                    Schedule at least 5 minutes ahead
                   </p>
 
                   <p className="mt-0.5 text-[9px] leading-4 text-[#6c7280] dark:text-white/73">
-                    Scheduled rides must be booked at least 30 minutes before
+                    Scheduled rides must be booked at least 5 minutes before
                     pickup.
                   </p>
                 </div>
 
                 {!scheduledTimeIsValid && (
                   <p className="mt-2 text-[9px] font-semibold text-[#e66d4b]">
-                    Choose a pickup time at least 30 minutes from now.
+                    Choose a pickup time at least 5 minutes from now.
                   </p>
                 )}
               </section>

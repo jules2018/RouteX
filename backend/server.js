@@ -1242,7 +1242,7 @@ function routeXDistanceFare(distanceKm, passengerPricing = false) {
   return Math.ceil((114 + (distanceKm - 10) * 2) / 5) * 5;
 }
 // RouteX night fare pricing (South African time)
-function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false) {
+function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false, progressiveRidePricing = false) {
   const date = new Date(pickupDate);
 
   if (!Number.isFinite(date.getTime())) {
@@ -1261,7 +1261,11 @@ function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false
   let minimumSurcharge = 0;
   let minimumFare = 0;
 
-  if (hour >= 22 || hour < 5) {
+  if (progressiveRidePricing) {
+    if (hour < 5) { percentage = 0.80; minimumFare = 100; }
+    else if (hour >= 22) { percentage = 0.60; minimumFare = 100; }
+    else if (hour >= 20) { percentage = 0.40; minimumSurcharge = 15; }
+  } else if (hour >= 22 || hour < 5) {
     percentage = 0.40;
     minimumFare = passengerPricing ? 110 : 100;
   } else if (hour >= 20 && hour < 22) {
@@ -1890,9 +1894,9 @@ app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBoo
 
       matchingOpensAt = new Date(scheduledPickupAt.getTime() - 90 * 60 * 1000);
 
-      if (scheduledPickupAt <= new Date()) {
+      if (scheduledPickupAt.getTime() < Date.now() + 5 * 60 * 1000) {
         return res.status(400).json({
-          error: "Scheduled pickup time must be in the future.",
+          error: "Scheduled pickup must be at least 5 minutes from now.",
         });
       }
     }
@@ -11467,10 +11471,10 @@ if (rideType === "scheduled") {
 
   if (
     Number.isNaN(farePickupAt.getTime()) ||
-    farePickupAt <= new Date()
+    farePickupAt.getTime() < Date.now() + 5 * 60 * 1000
   ) {
     return res.status(400).json({
-      error: "Scheduled pickup time must be in the future.",
+      error: "Scheduled pickup must be at least 5 minutes from now.",
     });
   }
 }
@@ -11478,6 +11482,7 @@ if (rideType === "scheduled") {
 const nightPricing = calculateRouteXNightFare(
   Number(routeFare.fare),
   farePickupAt,
+  true,
   true
 );
     // Passenger fares are independent of live driver availability.
