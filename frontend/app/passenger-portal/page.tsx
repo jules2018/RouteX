@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { API_URL } from "../lib/api";
+import LuckyFriday from "./LuckyFriday";
 import RouteXChat from "../components/RouteXChat";
 
 const DriverMap = dynamic(() => import("./DriverMap"), {
@@ -1260,6 +1261,15 @@ export default function PassengerPortalPage() {
               <span className="min-w-0 flex-1"><strong className="block text-[16px] font-semibold">Send a package</strong><small className="mt-1 block text-xs text-[#7c8797] dark:text-[#a7b0bd]">Collection and local delivery</small></span><span className="text-[#9aa5b3]">→</span>
             </a>
           </div>
+          {passenger?.id && passenger?.token && (
+            <LuckyFriday
+              key={String(passenger.id)}
+              passengerId={passenger.id}
+              token={passenger.token}
+              firstName={firstName}
+            />
+          )}
+
           {/* PACKAGE DELIVERIES — independent of passenger rides */}
           <section className="mt-8">
             <button type="button" onClick={() => setShowPackageHistory(!showPackageHistory)}

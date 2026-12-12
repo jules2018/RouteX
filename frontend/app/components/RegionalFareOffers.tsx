@@ -4,7 +4,7 @@ import { API_URL } from "../lib/api";
 import RouteXCapacityLabel from "./RouteXCapacityLabel";
 import type { RouteXStop } from "./RouteXStopSelector";
 
-type FareOffer = { id: number; driver_id: number; offered_fare: number; response: string; status: string; loyalty_discount?: number; passenger_amount?: number };
+type FareOffer = { id: number; driver_id: number; offered_fare: number; response: string; status: string; loyalty_discount?: number; passenger_amount?: number; giveaway_reward_id?: string | null; giveaway_discount?: number };
 type FareRequest = {
   pickup_address?: string;
   dropoff_address?: string;
@@ -17,7 +17,7 @@ type FareRequest = {
     arrived_at?: string | null;
     departed_at?: string | null;
   }>;
- pickup_lat?: number | string; pickup_lng?: number | string; passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[]; loyalty_discount?: number; expected_loyalty_discount?: number | string | null; booking_id?: number | string | null };
+ pickup_lat?: number | string; pickup_lng?: number | string; passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; status: string; expires_at: string; passenger_offer: number; suggested_fare: number; offers: FareOffer[]; loyalty_discount?: number; expected_loyalty_discount?: number | string | null; expected_giveaway_reward_id?: string | null; expected_giveaway_discount?: number | string | null; booking_id?: number | string | null };
 const headers = (token: string) => ({ Authorization: `Bearer ${token}`, "Content-Type": "application/json" });
 const MIN_OFFER = 20;
 const MAX_OFFER = 10000;
@@ -34,6 +34,11 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
   const initialMinimum = minimumOffer(Number(passengerCount) >= 5 ? "xl" : "normal");
   const [amount, setAmount] = useState(() => clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : initialMinimum, initialMinimum));
   const [request, setRequest] = useState<FareRequest | null>(null);
+  const [giveaway, setGiveaway] = useState<{
+    id: string;
+    amount: number;
+    expires: string;
+  } | null>(null);
   const activeMinimum = request?.status === "open"
     ? minimumOffer(request.ride_category)
     : initialMinimum;
@@ -64,7 +69,7 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
     const refresh = async () => {
       const t = token(); if (!t) return;
       try {
-        const r = await fetch(`${API_URL}/regional-fare-requests/mine`, { headers: headers(t), cache: "no-store" });
+        const r = await fetch(`${API_URL}/regional-fare-requests/mine?supports_giveaway=1`, { headers: headers(t), cache: "no-store" });
         if (!r.ok) return;
         const data = await r.json();
         if (active && Array.isArray(data)) {
@@ -112,10 +117,87 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
     return () => { active = false; window.clearInterval(pollTimer); window.clearInterval(clockTimer); };
   }, []);
 
-  const availableLoyalty = Number(request?.loyalty_discount ?? loyaltyDiscount);
+  useEffect(() => {
+    let active = true;
+    let pending = false;
+
+    const refreshReward = async () => {
+      const t = token();
+      if (!t || pending) return;
+      pending = true;
+
+      try {
+        const response = await fetch(`${API_URL}/giveaway/rewards`, {
+          headers: headers(t),
+          cache: "no-store"
+        });
+
+        if (!response.ok) {
+          if (active) setGiveaway(null);
+          return;
+        }
+
+        const data = await response.json();
+        const rewards = Array.isArray(data.rewards) ? data.rewards : [];
+
+        const reward = rewards
+          .filter((r: any) =>
+            r.status === "available" &&
+            (r.reward_id ?? r.id) != null &&
+            Number(r.reward_amount) > 0 &&
+            new Date(r.expires_at).getTime() > Date.now()
+          )
+          .sort((a: any, b: any) =>
+            new Date(a.expires_at).getTime() -
+            new Date(b.expires_at).getTime()
+          )[0];
+
+        if (active) {
+          setGiveaway(reward ? {
+            id: String(reward.reward_id ?? reward.id),
+            amount: Number(reward.reward_amount),
+            expires: reward.expires_at
+          } : null);
+        }
+      } catch {
+        if (active) setGiveaway(null);
+      } finally {
+        pending = false;
+      }
+    };
+
+    void refreshReward();
+    const timer = window.setInterval(refreshReward, 5000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const expectedGiveaway =
+    giveaway && new Date(giveaway.expires).getTime() > now
+      ? Math.min(amount, giveaway.amount)
+      : 0;
+
+  const giveawayPayload = {
+    supports_giveaway: true,
+    expected_giveaway_reward_id:
+      expectedGiveaway > 0 ? giveaway?.id : null,
+    expected_giveaway_discount: expectedGiveaway
+  };
+
+  const availableLoyalty = expectedGiveaway > 0
+    ? 0
+    : Number(request?.loyalty_discount ?? loyaltyDiscount);
   const expectedDiscount = Number.isFinite(availableLoyalty) &&
     availableLoyalty > 0 && availableLoyalty <= amount
     ? availableLoyalty : 0;
+
+  const giveawayUnchanged =
+    String(request?.expected_giveaway_reward_id ?? "") ===
+      String(giveawayPayload.expected_giveaway_reward_id ?? "") &&
+    Number(request?.expected_giveaway_discount ?? 0) === expectedGiveaway;
 
   const searching = Boolean(request?.status === "open" && new Date(request.expires_at).getTime() > now);
   const activeCapacity = request?.passenger_count ?? null;
@@ -227,7 +309,7 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
     try {
       const r = await fetch(`${API_URL}/regional-fare-requests`, {
         method: "POST", headers: headers(t),
-        body: JSON.stringify({ fare_quote_token: quoteToken, ...(stops?.length ? { stops } : {}), ...(passengerCount !== undefined ? { passenger_count: passengerCount } : {}), pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount }),
+        body: JSON.stringify({ fare_quote_token: quoteToken, ...(stops?.length ? { stops } : {}), ...(passengerCount !== undefined ? { passenger_count: passengerCount } : {}), pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount, ...giveawayPayload }),
       });
       const data = await r.json();
       if (!r.ok) throw Error(data.error || "Could not submit offer.");
@@ -244,12 +326,12 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
       setError(`Choose an offer between R${activeMinimum} and R10,000.`);
       return;
     }
-    if (amount === Number(request.passenger_offer) && request.expected_loyalty_discount != null && Number(request.expected_loyalty_discount) === expectedDiscount) { setError('Choose a different fare first.'); return; }
+    if (amount === Number(request.passenger_offer) && request.expected_loyalty_discount != null && Number(request.expected_loyalty_discount) === expectedDiscount && giveawayUnchanged) { setError('Choose a different fare first.'); return; }
     const t=token(); if (!t) { setError('Please sign in again.'); return; }
     setRevising(true);setError('');
     try {
       const r=await fetch(`${API_URL}/regional-fare-requests/${request.id}/revise`, {
-        method:'POST',headers:headers(t),body:JSON.stringify({passenger_offer:amount,expected_loyalty_discount:expectedDiscount})
+        method:'POST',headers:headers(t),body:JSON.stringify({passenger_offer:amount,expected_loyalty_discount:expectedDiscount,...giveawayPayload})
       });
       const data=await r.json();if (!r.ok) throw new Error(data.error || 'Unable to revise offer.');
       setRequest(old=>old?{...old,...data,passenger_offer:Number(data.passenger_offer),offers:data.fare_changed === false ? old.offers : []}:old);
@@ -266,7 +348,11 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
     setConfirmingOfferId(offerId);
     try {
       const r = await fetch(`${API_URL}/regional-fare-requests/${request.id}/confirm`, {
-        method: "POST", headers: headers(t), body: JSON.stringify({ offer_id: offerId, expected_fare: Number(offer.offered_fare), expected_loyalty_discount: Number(offer.loyalty_discount || 0) }),
+        method: "POST", headers: headers(t), body: JSON.stringify({ offer_id: offerId, expected_fare: Number(offer.offered_fare), supports_giveaway: true,
+          expected_giveaway_reward_id: offer.giveaway_reward_id ?? null,
+          expected_giveaway_discount: Number(offer.giveaway_discount || 0),
+          expected_loyalty_discount: Number(offer.giveaway_discount || 0) > 0
+            ? 0 : Number(offer.loyalty_discount || 0) }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || "Unable to confirm booking.");
@@ -400,21 +486,21 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
             </div>
             <button type="button"
         onClick={reviseOffer}
-        disabled={revising || cancelling || confirmingOfferId !== null || (amount === Number(request.passenger_offer) && Number(request.expected_loyalty_discount ?? 0) === expectedDiscount && request.expected_loyalty_discount != null)}
+        disabled={revising || cancelling || confirmingOfferId !== null || (amount === Number(request.passenger_offer) && Number(request.expected_loyalty_discount ?? 0) === expectedDiscount && request.expected_loyalty_discount != null && giveawayUnchanged)}
         className="mt-5 flex w-full items-center justify-between gap-3 rounded-[18px] bg-gradient-to-br from-[#ff805d] to-[#e95432] px-4 py-3.5 text-left font-bold text-white shadow-[5px_6px_14px_rgba(216,75,43,0.27),-3px_-3px_10px_rgba(255,255,255,0.75),inset_2px_2px_4px_#ff9b80,inset_-3px_-3px_6px_#c9472b] transition active:scale-[0.98] disabled:opacity-40 dark:shadow-[5px_6px_14px_#121b2a]">
         <span>
           <span className="block text-[12px]">
             {revising ? "Updating..." : amount === Number(request.passenger_offer) ? "Confirm updated price" : "Send revised fare"}
           </span>
-          {expectedDiscount > 0 && (
+          {(expectedGiveaway > 0 || expectedDiscount > 0) && (
             <span className="mt-1 block text-[10px]">
-              R{expectedDiscount} loyalty available
+              {expectedGiveaway > 0 ? `R${expectedGiveaway} Lucky Friday reward` : `R${expectedDiscount} loyalty available`}
             </span>
           )}
         </span>
         <span className="shrink-0 text-right">
           <span className="block text-[9px]">You pay</span>
-          <span className="text-[20px]">R{amount - expectedDiscount}</span>
+          <span className="text-[20px]">R{Math.max(0, amount - (expectedGiveaway || expectedDiscount))}</span>
         </span>
       </button>
             <p className="mt-3 px-1 text-[10px] leading-relaxed text-[#657184] dark:text-white/60">Revising your fare replaces previous driver offers. Drivers can respond again. Your 15-minute timer does not restart.</p>
@@ -430,20 +516,20 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
         <span className="text-[11px] font-bold">
           {confirmingOfferId === o.id ? "Confirming..." : "Accept offer"}
         </span>
-        {Number(o.loyalty_discount || 0) > 0 && (
+        {Number(o.giveaway_discount || o.loyalty_discount || 0) > 0 && (
           <span className="flex items-center gap-1 text-[9px] font-bold text-[#69e6a6]">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-3.5 w-3.5" aria-hidden="true">
               <rect x="3" y="8" width="18" height="4" rx="1" />
               <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
             </svg>
-            R{Number(o.loyalty_discount)} loyalty applied
+            {Number(o.giveaway_discount || 0) > 0 ? `R${Number(o.giveaway_discount)} Lucky Friday reward` : `R${Number(o.loyalty_discount)} loyalty applied`}
           </span>
         )}
         <span className="flex w-full items-center justify-between gap-2">
           <span>
             <span className="block text-[9px] text-white/70">You pay</span>
             <span className="text-[21px] font-bold">
-              R{Math.max(0, Number(o.offered_fare) - Number(o.loyalty_discount || 0))}
+              R{Math.max(0, Number(o.offered_fare) - Number(o.giveaway_discount || o.loyalty_discount || 0))}
             </span>
           </span>
           <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#ff9878] to-[#e95432] shadow-[3px_3px_6px_#182438,inset_1px_1px_2px_#ffb39c]">
@@ -500,20 +586,20 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
         <span className="text-[11px] font-bold">
           {confirmingOfferId === o.id ? "Confirming..." : "Accept offer"}
         </span>
-        {Number(o.loyalty_discount || 0) > 0 && (
+        {Number(o.giveaway_discount || o.loyalty_discount || 0) > 0 && (
           <span className="flex items-center gap-1 text-[9px] font-bold text-[#69e6a6]">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-3.5 w-3.5" aria-hidden="true">
               <rect x="3" y="8" width="18" height="4" rx="1" />
               <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
             </svg>
-            R{Number(o.loyalty_discount)} loyalty applied
+            {Number(o.giveaway_discount || 0) > 0 ? `R${Number(o.giveaway_discount)} Lucky Friday reward` : `R${Number(o.loyalty_discount)} loyalty applied`}
           </span>
         )}
         <span className="flex w-full items-center justify-between gap-2">
           <span>
             <span className="block text-[9px] text-white/70">You pay</span>
             <span className="text-[21px] font-bold">
-              R{Math.max(0, Number(o.offered_fare) - Number(o.loyalty_discount || 0))}
+              R{Math.max(0, Number(o.offered_fare) - Number(o.giveaway_discount || o.loyalty_discount || 0))}
             </span>
           </span>
           <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-[#ff9878] to-[#e95432] shadow-[3px_3px_6px_#182438,inset_1px_1px_2px_#ffb39c]">
@@ -562,20 +648,20 @@ export function PassengerRegionalOffers({ stops, passengerCount, suggestedFare, 
           <span className="block text-[13px] font-bold">
             {busy ? "Sending..." : `Send offer R${amount}`}
           </span>
-          {expectedDiscount > 0 && (
+          {(expectedGiveaway > 0 || expectedDiscount > 0) && (
             <span className="mt-1 flex items-center gap-1.5 text-[10px] font-bold text-white">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
                 <rect x="3" y="8" width="18" height="4" rx="1" />
                 <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
               </svg>
-              R{expectedDiscount} loyalty available
+              {expectedGiveaway > 0 ? `R${expectedGiveaway} Lucky Friday reward` : `R${expectedDiscount} loyalty available`}
             </span>
           )}
         </span>
-        {expectedDiscount > 0 && (
+        {(expectedGiveaway > 0 || expectedDiscount > 0) && (
           <span className="shrink-0 text-right">
             <span className="block text-[9px] font-medium">You pay</span>
-            <span className="text-[21px] font-bold">R{amount - expectedDiscount}</span>
+            <span className="text-[21px] font-bold">R{Math.max(0, amount - (expectedGiveaway || expectedDiscount))}</span>
           </span>
         )}
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ffffff]/20 text-lg shadow-[2px_2px_5px_#bd452d]">

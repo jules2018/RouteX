@@ -1520,6 +1520,36 @@ function isRouteXLoyaltyEnabledFor(passengerId) {
   return Number.isSafeInteger(id) && id > 0;
 }
 
+function getRouteXAuthenticatedPassenger(req) {
+  const match = /^Bearer (.+)$/i.exec(
+    String(req.headers.authorization || "")
+  );
+
+  const secret = process.env.PASSENGER_JWT_SECRET;
+
+  if (!match || !secret) return null;
+
+  try {
+    const identity = jwt.verify(match[1], secret, {
+      algorithms: ["HS256"]
+    });
+
+    const passengerId = Number(identity.passengerId);
+
+    if (
+      identity.role !== "passenger" ||
+      !Number.isSafeInteger(passengerId) ||
+      passengerId <= 0
+    ) {
+      return null;
+    }
+
+    return passengerId;
+  } catch {
+    return null;
+  }
+}
+
 function authenticateLoyaltyBooking(req, res, next) {
   if (!isRouteXLoyaltyEnabledFor(req.body?.passenger_id)) {
     return next();
@@ -2105,8 +2135,46 @@ app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBoo
     }
 
     let discountAmount = 0;
+    let giveawayRewardId = null;
+    let giveawayDiscount = 0;
 
-    if (promo_code && promo_code.trim().toUpperCase() === "WELCOME20") {
+    const giveawayEnabled =
+      process.env.ROUTEX_GIVEAWAY_ENABLED === "true";
+
+    const quotedGiveawayId =
+      quotePayload.giveaway?.reward_id ?? null;
+
+    const quotedGiveawayDiscount =
+      Number(quotePayload.giveaway?.discount || 0);
+
+    const hasQuotedGiveaway =
+      quotedGiveawayId !== null || quotedGiveawayDiscount > 0;
+
+    const giveawayPassengerId =
+      getRouteXAuthenticatedPassenger(req);
+
+    if (
+      hasQuotedGiveaway &&
+      (
+        !giveawayEnabled ||
+        giveawayPassengerId === null ||
+        giveawayPassengerId !== Number(passenger_id) ||
+        giveawayPassengerId !== Number(
+          quotePayload.giveaway?.passenger_id
+        )
+      )
+    ) {
+      return res.status(409).json({
+        quote_expired: true,
+        error: "Please refresh your Lucky Friday fare quote."
+      });
+    }
+
+    if (
+      !hasQuotedGiveaway &&
+      promo_code &&
+      promo_code.trim().toUpperCase() === "WELCOME20"
+    ) {
       // Check if this passenger has already used WELCOME20
       const existingPassengerPromo = await pool.query(
         `
@@ -2278,6 +2346,48 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           });
         }
       }
+      // RouteX Lucky Friday reward validation
+      if (
+        giveawayEnabled &&
+        giveawayPassengerId !== null &&
+        giveawayPassengerId === Number(passenger_id)
+      ) {
+        const reward = await getRouteXGiveawayReward(
+          bookingClient,
+          giveawayPassengerId,
+          baseFare,
+          scheduledPickupAt,
+          true
+        );
+
+        const actualRewardId = reward?.reward_id ?? null;
+        const actualDiscount = reward?.discount ?? 0;
+
+        if (
+          quotedGiveawayId !== actualRewardId ||
+          Math.abs(
+            quotedGiveawayDiscount - actualDiscount
+          ) > 0.01
+        ) {
+          await bookingClient.query("ROLLBACK");
+
+          return res.status(409).json({
+            quote_expired: true,
+            error: "Your Lucky Friday reward has changed. Please refresh your fare."
+          });
+        }
+
+        if (reward) {
+          giveawayRewardId = reward.reward_id;
+          giveawayDiscount = reward.discount;
+          discountAmount = giveawayDiscount;
+          passengerAmount = Math.max(
+            0,
+            Number(baseFare) - discountAmount
+          );
+        }
+      }
+
       // RouteX automatic loyalty discount
       if (
         isRouteXLoyaltyEnabledFor(passenger_id) &&
@@ -2444,7 +2554,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           baseFare,
           discountAmount,
           passengerAmount,
-          loyaltyRewardId !== null ? null : (promo_code || null),
+          giveawayRewardId !== null || loyaltyRewardId !== null ? null : (promo_code || null),
           pickup_address,
           dropoff_address,
           travel_date,
@@ -2484,6 +2594,38 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           stop.lat,
           stop.lng
         ]);
+      }
+
+      if (giveawayRewardId !== null) {
+        const reservedGiveaway = await bookingClient.query(`
+          UPDATE public.routex_giveaway_rewards
+          SET status = 'reserved',
+              booking_id = $1,
+              reserved_at = NOW()
+          WHERE id = $2
+            AND passenger_id = $3
+            AND status = 'available'
+            AND expires_at > clock_timestamp()
+            AND (
+              $4::timestamptz IS NULL
+              OR expires_at > $4::timestamptz
+            )
+          RETURNING id
+        `, [
+          newBooking.id,
+          giveawayRewardId,
+          passenger_id,
+          scheduledPickupAt
+        ]);
+
+        if (reservedGiveaway.rowCount !== 1) {
+          await bookingClient.query("ROLLBACK");
+
+          return res.status(409).json({
+            quote_expired: true,
+            error: "Your Lucky Friday reward is no longer available. Please refresh your fare."
+          });
+        }
       }
 
       if (loyaltyRewardId !== null) {
@@ -2606,6 +2748,8 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
       discount: discountAmount,
       loyalty_discount: loyaltyDiscount,
       loyalty_applied: loyaltyRewardId !== null,
+      giveaway_discount: giveawayDiscount,
+      giveaway_applied: giveawayRewardId !== null,
       passenger_amount: passengerAmount,
       pricing_method: verifiedFare.pricing_method,
       distance_km: verifiedFare.distance_km,
@@ -9283,8 +9427,66 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       const activeRide = await client.query(`SELECT id FROM trip_bookings WHERE passenger_id=$1 AND ride_type='now' AND trip_status IN ('Waiting','Accepted','In Progress') LIMIT 1`, [req.farePassengerId]);
       if (activeRide.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'You already have an active Ride Now booking.' }); }
       let expectedLoyaltyDiscount = null;
+      let expectedGiveawayRewardId = null;
+      let expectedGiveawayDiscount = null;
 
-      if (isRouteXLoyaltyEnabledFor(req.farePassengerId)) {
+      if (
+        process.env.ROUTEX_GIVEAWAY_ENABLED === "true" &&
+        supportsRouteXGiveaway(req)
+      ) {
+        const reward = await getRouteXGiveawayReward(
+          client,
+          req.farePassengerId,
+          offer,
+          null,
+          true
+        );
+
+        if (reward) {
+          if (
+            typeof req.body.expected_giveaway_discount !== "number" ||
+            req.body.expected_giveaway_discount !== reward.discount ||
+            String(req.body.expected_giveaway_reward_id ?? "") !== reward.reward_id
+          ) {
+            await client.query("ROLLBACK");
+
+            return res.status(409).json({
+              code: "fare_review_required",
+              error: "Please review your Lucky Friday discount before submitting your offer."
+            });
+          }
+
+          expectedGiveawayRewardId = reward.reward_id;
+          expectedGiveawayDiscount = reward.discount;
+          expectedLoyaltyDiscount = 0;
+
+        } else if (
+          Number(req.body.expected_giveaway_discount || 0) !== 0 ||
+          req.body.expected_giveaway_reward_id != null
+        ) {
+          await client.query("ROLLBACK");
+
+          return res.status(409).json({
+            code: "fare_review_required",
+            error: "Your Lucky Friday reward is no longer available."
+          });
+        }
+      } else if (
+        Number(req.body.expected_giveaway_discount || 0) !== 0 ||
+        req.body.expected_giveaway_reward_id != null
+      ) {
+        await client.query("ROLLBACK");
+
+        return res.status(409).json({
+          code: "fare_review_required",
+          error: "Lucky Friday is currently unavailable."
+        });
+      }
+
+      if (
+        expectedGiveawayRewardId === null &&
+        isRouteXLoyaltyEnabledFor(req.farePassengerId)
+      ) {
         const reward = await client.query(`
           SELECT reward_amount
           FROM public.routex_loyalty_rewards
@@ -9311,9 +9513,10 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       }
 
       const result = await client.query(`INSERT INTO routex_fare_requests
-        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10,$11,$12,$13::jsonb) RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops`,
-        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops)]);
+        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10,$11,$12,$13::jsonb,$14,$15)
+        RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount`,
+        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops),expectedGiveawayRewardId,expectedGiveawayDiscount]);
       await client.query('COMMIT');
 
       void notifyDriverOpportunity("fare", result.rows[0].id);
@@ -9343,6 +9546,18 @@ app.get('/regional-fare-requests/mine', fareOffersEnabled, authenticateFarePasse
       loyaltyDiscount = Number(reward.rows[0]?.reward_amount || 0);
     }
 
+    const giveawayEnabled =
+      process.env.ROUTEX_GIVEAWAY_ENABLED === "true" &&
+      supportsRouteXGiveaway(req);
+
+    const giveawayReward = giveawayEnabled
+      ? await getRouteXGiveawayReward(
+          pool,
+          req.farePassengerId,
+          Number.MAX_SAFE_INTEGER
+        )
+      : null;
+
     res.json(data.rows.map(request => ({
       ...request,
       loyalty_discount: loyaltyDiscount,
@@ -9352,10 +9567,31 @@ app.get('/regional-fare-requests/mine', fareOffersEnabled, authenticateFarePasse
           ? loyaltyDiscount
           : 0;
 
+        const giveawayDiscount =
+          giveawayReward &&
+          request.status === "open" &&
+          new Date(request.expires_at).getTime() > Date.now() &&
+          offer.status === "active" &&
+          ["accept", "counter"].includes(offer.response) &&
+          Number.isFinite(fare) &&
+          fare > 0
+            ? Math.min(fare, giveawayReward.discount)
+            : 0;
+
         return {
           ...offer,
           loyalty_discount: discount,
-          passenger_amount: fare - discount
+          passenger_amount: fare - discount,
+          ...(giveawayEnabled ? {
+            giveaway_reward_id: giveawayDiscount > 0
+              ? giveawayReward.reward_id
+              : null,
+            giveaway_discount: giveawayDiscount,
+            giveaway_expires_at: giveawayDiscount > 0
+              ? giveawayReward.expires_at
+              : null,
+            giveaway_passenger_amount: fare - giveawayDiscount
+          } : {})
         };
       })
     })));
@@ -9556,6 +9792,89 @@ async function saveNegotiatedRouteXStops(client, bookingId, request) {
       stop.lng
     ]);
   }
+}
+
+async function applyNegotiatedRideGiveaway(
+  client,
+  booking,
+  expectedRewardId,
+  expectedDiscount
+) {
+  if (process.env.ROUTEX_GIVEAWAY_ENABLED !== "true") {
+    throw new Error("Lucky Friday is unavailable.");
+  }
+
+  const fare = Number(booking.fare_amount);
+
+  if (
+    !Number.isFinite(fare) ||
+    fare <= 0 ||
+    Number(booking.discount_amount || 0) !== 0
+  ) {
+    throw new Error("Invalid negotiated giveaway booking.");
+  }
+
+  const reward = await getRouteXGiveawayReward(
+    client,
+    booking.passenger_id,
+    fare,
+    null,
+    true
+  );
+
+  if (
+    !reward ||
+    reward.reward_id !== String(expectedRewardId) ||
+    Math.abs(reward.discount - Number(expectedDiscount)) > 0.01
+  ) {
+    const error = new Error(
+      "Your Lucky Friday reward has changed. Please review your fare."
+    );
+    error.code = "fare_review_required";
+    throw error;
+  }
+
+  const reserved = await client.query(`
+    UPDATE public.routex_giveaway_rewards
+    SET status = 'reserved',
+        booking_id = $1,
+        reserved_at = NOW()
+    WHERE id = $2
+      AND passenger_id = $3
+      AND status = 'available'
+      AND expires_at > clock_timestamp()
+    RETURNING id
+  `, [
+    booking.id,
+    reward.reward_id,
+    booking.passenger_id
+  ]);
+
+  if (reserved.rowCount !== 1) {
+    throw new Error("Unable to reserve negotiated giveaway reward.");
+  }
+
+  const updated = await client.query(`
+    UPDATE public.trip_bookings
+    SET discount_amount = $1,
+        passenger_amount = fare_amount - $1,
+        promo_code = NULL
+    WHERE id = $2
+      AND passenger_id = $3
+      AND trip_status = 'Accepted'
+      AND COALESCE(discount_amount, 0) = 0
+    RETURNING *
+  `, [
+    reward.discount,
+    booking.id,
+    booking.passenger_id
+  ]);
+
+  if (updated.rowCount !== 1) {
+    throw new Error("Unable to apply negotiated giveaway reward.");
+  }
+
+  return updated.rows[0];
 }
 
 async function applyNegotiatedRideLoyalty(client, booking) {
@@ -9778,9 +10097,60 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         request
       );
 
-      const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
+      let booking = bookingResult.rows[0];
 
-      if (isRouteXLoyaltyEnabledFor(passengerId) || Number(request.expected_loyalty_discount || 0) > 0) {
+      const expectedGiveawayId =
+        request.expected_giveaway_reward_id ?? null;
+
+      const expectedGiveawayDiscount =
+        Number(request.expected_giveaway_discount || 0);
+
+      const hasGiveaway = expectedGiveawayId !== null;
+
+      if (hasGiveaway) {
+        try {
+          if (
+            !Number.isFinite(expectedGiveawayDiscount) ||
+            expectedGiveawayDiscount <= 0 ||
+            expectedGiveawayDiscount > agreedFare
+          ) {
+            throw new Error("Invalid expected giveaway discount.");
+          }
+
+          booking = await applyNegotiatedRideGiveaway(
+            client,
+            booking,
+            expectedGiveawayId,
+            expectedGiveawayDiscount
+          );
+
+        } catch (rewardError) {
+          await client.query("ROLLBACK");
+
+          console.error(
+            "NEGOTIATED GIVEAWAY ACCEPT:",
+            rewardError.message
+          );
+
+          return res.status(409).json({
+            code: "fare_review_required",
+            error: "The passenger needs to review their Lucky Friday reward before this ride can be confirmed."
+          });
+        }
+      } else {
+        booking = await applyNegotiatedRideLoyalty(
+          client,
+          booking
+        );
+      }
+
+      if (
+        !hasGiveaway &&
+        (
+          isRouteXLoyaltyEnabledFor(passengerId) ||
+          Number(request.expected_loyalty_discount || 0) > 0
+        )
+      ) {
         const expectedDiscount = request.expected_loyalty_discount === null
           || request.expected_loyalty_discount === undefined
           ? null
@@ -10003,7 +10373,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
     );
 
     const found = await client.query(`
-      SELECT id, passenger_offer, expected_loyalty_discount, ride_category
+      SELECT id, passenger_offer, expected_loyalty_discount, expected_giveaway_reward_id, expected_giveaway_discount, ride_category
       FROM routex_fare_requests
       WHERE id = $1
         AND passenger_id = $2
@@ -10028,8 +10398,63 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
       });
     }
     let expectedDiscount = null;
+    let expectedGiveawayRewardId = null;
+    let expectedGiveawayDiscount = null;
 
-    if (isRouteXLoyaltyEnabledFor(req.farePassengerId)) {
+    const giveawaySupported =
+      supportsRouteXGiveaway(req);
+
+    const giveawayRequested =
+      req.body.expected_giveaway_reward_id != null ||
+      Number(req.body.expected_giveaway_discount || 0) !== 0;
+
+    if (
+      giveawaySupported &&
+      process.env.ROUTEX_GIVEAWAY_ENABLED === "true"
+    ) {
+      const reward = await getRouteXGiveawayReward(
+        client,
+        req.farePassengerId,
+        fare,
+        null,
+        true
+      );
+
+      expectedGiveawayRewardId = reward?.reward_id ?? null;
+      expectedGiveawayDiscount = reward?.discount ?? 0;
+
+      if (
+        req.body.expected_giveaway_discount !== expectedGiveawayDiscount ||
+        String(req.body.expected_giveaway_reward_id ?? "") !==
+          String(expectedGiveawayRewardId ?? "")
+      ) {
+        await client.query("ROLLBACK");
+
+        return res.status(409).json({
+          code: "fare_review_required",
+          error: "Your Lucky Friday discount has changed. Please review your updated fare."
+        });
+      }
+
+      if (expectedGiveawayRewardId !== null) {
+        expectedDiscount = 0;
+      }
+    } else if (
+      giveawayRequested ||
+      previous.expected_giveaway_reward_id != null
+    ) {
+      await client.query("ROLLBACK");
+
+      return res.status(409).json({
+        code: "fare_review_required",
+        error: "Please refresh your fare using the latest RouteX version."
+      });
+    }
+
+    if (
+      expectedGiveawayRewardId === null &&
+      isRouteXLoyaltyEnabledFor(req.farePassengerId)
+    ) {
       const reward = await client.query(`
         SELECT reward_amount
         FROM public.routex_loyalty_rewards
@@ -10064,7 +10489,21 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
         ? null
         : Number(previous.expected_loyalty_discount);
 
-    if (!fareChanged && previousDiscount === expectedDiscount) {
+    const previousGiveawayDiscount =
+      previous.expected_giveaway_discount == null
+        ? null
+        : Number(previous.expected_giveaway_discount);
+
+    const giveawayChanged =
+      String(previous.expected_giveaway_reward_id ?? "") !==
+        String(expectedGiveawayRewardId ?? "") ||
+      previousGiveawayDiscount !== expectedGiveawayDiscount;
+
+    if (
+      !fareChanged &&
+      previousDiscount === expectedDiscount &&
+      !giveawayChanged
+    ) {
       await client.query('ROLLBACK');
       return res.status(400).json({
         error: 'Choose a different fare.'
@@ -10084,11 +10523,21 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
       UPDATE routex_fare_requests
       SET passenger_offer = $2,
           expected_loyalty_discount = $3,
+          expected_giveaway_reward_id = $4,
+          expected_giveaway_discount = $5,
           updated_at = NOW()
       WHERE id = $1
       RETURNING id, passenger_offer, expires_at,
-                status, expected_loyalty_discount
-    `, [id, fare, expectedDiscount]);
+                status, expected_loyalty_discount,
+                expected_giveaway_reward_id,
+                expected_giveaway_discount
+    `, [
+      id,
+      fare,
+      expectedDiscount,
+      expectedGiveawayRewardId,
+      expectedGiveawayDiscount
+    ]);
 
     await client.query('COMMIT');
 
@@ -10169,8 +10618,37 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
   const loyaltyEnabled = isRouteXLoyaltyEnabledFor(req.farePassengerId);
   const expectedFare = req.body?.expected_fare;
   const expectedDiscount = req.body?.expected_loyalty_discount;
+  const expectedGiveawayId =
+    req.body?.expected_giveaway_reward_id ?? null;
+  const expectedGiveawayDiscount =
+    req.body?.expected_giveaway_discount ?? 0;
 
-  if (loyaltyEnabled && (
+  const hasGiveaway = expectedGiveawayId !== null;
+
+  if (
+    (hasGiveaway || expectedGiveawayDiscount !== 0) &&
+    (
+      process.env.ROUTEX_GIVEAWAY_ENABLED !== "true" ||
+      !supportsRouteXGiveaway(req) ||
+      !hasGiveaway ||
+      String(expectedGiveawayId).trim() === "" ||
+      typeof expectedFare !== "number" ||
+      !Number.isFinite(expectedFare) ||
+      expectedFare <= 0 ||
+      typeof expectedGiveawayDiscount !== "number" ||
+      !Number.isFinite(expectedGiveawayDiscount) ||
+      expectedGiveawayDiscount <= 0 ||
+      expectedGiveawayDiscount > expectedFare ||
+      (expectedDiscount !== undefined && expectedDiscount !== 0)
+    )
+  ) {
+    return res.status(409).json({
+      code: "fare_review_required",
+      error: "Please review your Lucky Friday reward before accepting."
+    });
+  }
+
+  if (!hasGiveaway && loyaltyEnabled && (
       typeof expectedFare !== 'number' ||
       typeof expectedDiscount !== 'number' ||
       !Number.isFinite(expectedFare) ||
@@ -10303,11 +10781,43 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
         request
       );
 
-      const booking = await applyNegotiatedRideLoyalty(client, bookingResult.rows[0]);
+    let booking = bookingResult.rows[0];
+
+    if (hasGiveaway) {
+      try {
+        booking = await applyNegotiatedRideGiveaway(
+          client,
+          booking,
+          expectedGiveawayId,
+          expectedGiveawayDiscount
+        );
+      } catch (rewardError) {
+        await client.query("ROLLBACK");
+
+        console.error(
+          "COUNTEROFFER GIVEAWAY CONFIRM:",
+          rewardError.message
+        );
+
+        return res.status(409).json({
+          code: "fare_review_required",
+          error: "Your Lucky Friday reward has changed. Please review the updated fare."
+        });
+      }
+    } else {
+      booking = await applyNegotiatedRideLoyalty(
+        client,
+        booking
+      );
+    }
 
     const actualDiscount = Number(booking.discount_amount || 0);
 
-    if ((loyaltyEnabled || expectedDiscount !== undefined) && actualDiscount !== expectedDiscount) {
+    if (
+      !hasGiveaway &&
+      (loyaltyEnabled || expectedDiscount !== undefined) &&
+      actualDiscount !== expectedDiscount
+    ) {
       await client.query('ROLLBACK');
       return res.status(409).json({
         code: 'fare_review_required',
@@ -10351,6 +10861,436 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
 });
 
 // ===== End regional fare requests =====
+
+// ===== RouteX Lucky Friday API =====
+
+function authenticateRouteXGiveawayPassenger(req, res, next) {
+  const passengerId = getRouteXAuthenticatedPassenger(req);
+
+  if (passengerId === null) {
+    return res.status(401).json({
+      error: "Passenger login required."
+    });
+  }
+
+  req.giveawayPassengerId = passengerId;
+  next();
+}
+
+app.get(
+  "/giveaway/status",
+  authenticateRouteXGiveawayPassenger,
+  async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+
+      if (process.env.ROUTEX_GIVEAWAY_ENABLED !== "true") {
+        return res.json({
+          enabled: false,
+          can_enter: false,
+          server_time: new Date().toISOString()
+        });
+      }
+
+      const settingsResult = await pool.query(`
+        SELECT enabled, prize_amount, draw_day,
+               draw_time, reward_validity_days
+        FROM public.routex_giveaway_settings
+        WHERE id = 1
+      `);
+
+      const settings = settingsResult.rows[0];
+
+      if (!settings?.enabled) {
+        return res.json({
+          enabled: false,
+          can_enter: false,
+          server_time: new Date().toISOString()
+        });
+      }
+
+      const result = await pool.query(`
+        SELECT
+          d.id::text AS draw_id,
+          d.draw_date,
+          d.opens_at,
+          d.draw_at,
+          d.prize_amount,
+          d.status,
+          EXISTS (
+            SELECT 1
+            FROM public.routex_giveaway_entries e
+            WHERE e.draw_id = d.id
+              AND e.passenger_id = $1
+          ) AS already_entered,
+          (
+            d.opens_at <= clock_timestamp()
+            AND d.draw_at > clock_timestamp()
+          ) AS entries_open
+        FROM public.routex_giveaway_draws d
+        WHERE d.status = 'open'
+          AND d.draw_at > clock_timestamp()
+        ORDER BY d.draw_at ASC
+        LIMIT 1
+      `, [req.giveawayPassengerId]);
+
+      const draw = result.rows[0] || null;
+
+      return res.json({
+        enabled: true,
+        competition_name: "RouteX Lucky Friday",
+        prize_amount: Number(
+          draw?.prize_amount ?? settings.prize_amount
+        ),
+        draw_day: settings.draw_day,
+        draw_time: settings.draw_time,
+        timezone: "Africa/Johannesburg",
+        reward_validity_days: settings.reward_validity_days,
+        draw_id: draw?.draw_id ?? null,
+        draw_at: draw?.draw_at ?? null,
+        opens_at: draw?.opens_at ?? null,
+        already_entered: draw?.already_entered ?? false,
+        entries_open: draw?.entries_open ?? false,
+        can_enter: Boolean(
+          draw?.entries_open && !draw?.already_entered
+        ),
+        server_time: new Date().toISOString()
+      });
+
+    } catch (error) {
+      console.error("LUCKY FRIDAY STATUS:", error.message);
+
+      return res.status(500).json({
+        error: "Unable to load Lucky Friday."
+      });
+    }
+  }
+);
+
+app.post(
+  "/giveaway/enter",
+  authenticateRouteXGiveawayPassenger,
+  async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+
+      if (process.env.ROUTEX_GIVEAWAY_ENABLED !== "true") {
+        return res.status(503).json({
+          success: false,
+          message: "Lucky Friday is currently unavailable."
+        });
+      }
+
+      const result = await pool.query(`
+        SELECT public.routex_enter_giveaway($1::bigint)
+          AS entry_result
+      `, [req.giveawayPassengerId]);
+
+      const entry = result.rows[0]?.entry_result;
+
+      if (!entry) {
+        return res.status(500).json({
+          success: false,
+          message: "Unable to enter Lucky Friday."
+        });
+      }
+
+      if (!entry.success) {
+        return res.status(409).json(entry);
+      }
+
+      return res.json(entry);
+
+    } catch (error) {
+      console.error("LUCKY FRIDAY ENTRY:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to enter Lucky Friday. Please try again."
+      });
+    }
+  }
+);
+
+app.get(
+  "/giveaway/rewards",
+  authenticateRouteXGiveawayPassenger,
+  async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+
+      if (process.env.ROUTEX_GIVEAWAY_ENABLED !== "true") {
+        return res.json({
+          enabled: false,
+          rewards: []
+        });
+      }
+
+      const settingsResult = await pool.query(`
+        SELECT enabled
+        FROM public.routex_giveaway_settings
+        WHERE id = 1
+      `);
+
+      if (!settingsResult.rows[0]?.enabled) {
+        return res.json({
+          enabled: false,
+          rewards: []
+        });
+      }
+
+      const result = await pool.query(`
+        SELECT
+          r.id::text AS reward_id,
+          r.draw_id::text AS draw_id,
+          r.reward_amount,
+          CASE
+            WHEN r.status = 'available'
+              AND r.expires_at <= clock_timestamp()
+            THEN 'expired'
+            ELSE r.status
+          END AS status,
+          r.booking_id::text AS booking_id,
+          r.earned_at,
+          r.expires_at,
+          r.reserved_at,
+          r.redeemed_at,
+          d.draw_date
+        FROM public.routex_giveaway_rewards r
+        JOIN public.routex_giveaway_draws d
+          ON d.id = r.draw_id
+        WHERE r.passenger_id = $1
+        ORDER BY r.earned_at DESC, r.id DESC
+      `, [req.giveawayPassengerId]);
+
+      const rewards = result.rows.map(reward => ({
+        ...reward,
+        reward_amount: Number(reward.reward_amount),
+        reward_type: "giveaway"
+      }));
+
+      return res.json({
+        enabled: true,
+        rewards,
+        server_time: new Date().toISOString()
+      });
+
+    } catch (error) {
+      console.error("LUCKY FRIDAY REWARDS:", error.message);
+
+      return res.status(500).json({
+        error: "Unable to load Lucky Friday rewards."
+      });
+    }
+  }
+);
+
+app.get("/admin/giveaway", async (req, res) => {
+  try {
+    res.set("Cache-Control", "no-store");
+
+    const settingsResult = await pool.query(`
+      SELECT *
+      FROM public.routex_giveaway_settings
+      WHERE id = 1
+    `);
+
+    const drawsResult = await pool.query(`
+      SELECT
+        d.id::text AS draw_id,
+        d.draw_date,
+        d.opens_at,
+        d.draw_at,
+        d.drawn_at,
+        d.prize_amount,
+        d.status,
+        d.winner_passenger_id::text,
+        p.full_name AS winner_name,
+        (
+          SELECT COUNT(*)::integer
+          FROM public.routex_giveaway_entries e
+          WHERE e.draw_id = d.id
+        ) AS total_entries
+      FROM public.routex_giveaway_draws d
+      LEFT JOIN public.passengers p
+        ON p.id = d.winner_passenger_id
+      ORDER BY d.draw_at DESC
+      LIMIT 52
+    `);
+
+    const statsResult = await pool.query(`
+      SELECT
+        COUNT(*)::integer AS total_rewards,
+        COUNT(*) FILTER (
+          WHERE status = 'available'
+            AND expires_at > NOW()
+        )::integer AS available_rewards,
+        COUNT(*) FILTER (
+          WHERE status = 'reserved'
+        )::integer AS reserved_rewards,
+        COUNT(*) FILTER (
+          WHERE status = 'redeemed'
+        )::integer AS redeemed_rewards,
+        COUNT(*) FILTER (
+          WHERE status = 'expired'
+            OR (
+              status = 'available'
+              AND expires_at <= NOW()
+            )
+        )::integer AS expired_rewards,
+        COALESCE(SUM(reward_amount), 0)
+          AS total_prize_value,
+        COALESCE(SUM(reward_amount) FILTER (
+          WHERE status = 'available'
+            AND expires_at > NOW()
+        ), 0) AS available_prize_value
+      FROM public.routex_giveaway_rewards
+    `);
+
+    const financeResult = await pool.query(`
+      SELECT
+        COUNT(*)::integer AS total_reimbursements,
+        COUNT(*) FILTER (
+          WHERE status = 'pending'
+        )::integer AS pending_reimbursements,
+        COUNT(*) FILTER (
+          WHERE status = 'paid'
+        )::integer AS paid_reimbursements,
+        COALESCE(SUM(amount), 0)
+          AS total_giveaway_expenses,
+        COALESCE(SUM(amount) FILTER (
+          WHERE status = 'pending'
+        ), 0) AS pending_amount,
+        COALESCE(SUM(amount) FILTER (
+          WHERE status = 'paid'
+        ), 0) AS paid_amount
+      FROM public.routex_driver_reimbursements
+      WHERE reimbursement_type = 'giveaway'
+    `);
+
+    return res.json({
+      finances: financeResult.rows[0],
+      backend_enabled:
+        process.env.ROUTEX_GIVEAWAY_ENABLED === "true",
+      database_enabled:
+        settingsResult.rows[0]?.enabled === true,
+      settings: settingsResult.rows[0] || null,
+      draws: drawsResult.rows,
+      statistics: statsResult.rows[0],
+      server_time: new Date().toISOString()
+    });
+
+  } catch (error) {
+    console.error("ADMIN LUCKY FRIDAY:", error.message);
+
+    return res.status(500).json({
+      error: "Unable to load Lucky Friday administration."
+    });
+  }
+});
+
+// ===== End RouteX Lucky Friday API =====
+
+async function getRouteXGiveawayReward(
+  db,
+  passengerId,
+  baseFare,
+  pickupAt = null,
+  lockReward = false
+) {
+  const fare = Number(baseFare);
+
+  if (
+    !Number.isSafeInteger(Number(passengerId)) ||
+    Number(passengerId) <= 0 ||
+    !Number.isFinite(fare) ||
+    fare <= 0
+  ) {
+    return null;
+  }
+
+  const result = await db.query(`
+    SELECT r.id, r.reward_amount, r.expires_at
+    FROM public.routex_giveaway_rewards r
+    WHERE r.passenger_id = $1
+      AND r.status = 'available'
+      AND r.expires_at > clock_timestamp()
+      AND (
+        $2::timestamptz IS NULL
+        OR r.expires_at > $2::timestamptz
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM public.routex_giveaway_settings
+        WHERE id = 1 AND enabled = true
+      )
+    ORDER BY r.expires_at ASC, r.id ASC
+    LIMIT 1
+    ${lockReward ? "FOR UPDATE OF r" : ""}
+  `, [passengerId, pickupAt]);
+
+  if (!result.rowCount) return null;
+
+  const reward = result.rows[0];
+
+  return {
+    reward_id: String(reward.id),
+    reward_amount: Number(reward.reward_amount),
+    discount: Math.min(fare, Number(reward.reward_amount)),
+    expires_at: reward.expires_at,
+    reward_type: "giveaway"
+  };
+}
+
+function supportsRouteXGiveaway(req) {
+  return (
+    req.query?.supports_giveaway === "1" ||
+    req.body?.supports_giveaway === true
+  );
+}
+
+async function getRouteXGiveawayPreview(
+  req,
+  baseFare,
+  pickupAt = null
+) {
+  const preview = {
+    passenger_id: null,
+    reward_id: null,
+    reward_amount: 0,
+    discount: 0,
+    expires_at: null
+  };
+
+  if (
+    process.env.ROUTEX_GIVEAWAY_ENABLED !== "true" ||
+    !supportsRouteXGiveaway(req)
+  ) {
+    return preview;
+  }
+
+  const passengerId = getRouteXAuthenticatedPassenger(req);
+
+  if (passengerId === null) return preview;
+
+  preview.passenger_id = passengerId;
+
+  const reward = await getRouteXGiveawayReward(
+    pool,
+    passengerId,
+    baseFare,
+    pickupAt
+  );
+
+  if (reward) {
+    preview.reward_id = reward.reward_id;
+    preview.reward_amount = reward.reward_amount;
+    preview.discount = reward.discount;
+    preview.expires_at = reward.expires_at;
+  }
+
+  return preview;
+}
 
 async function getRouteXLoyaltyPreview(req, baseFare) {
   const preview = {
@@ -10579,8 +11519,20 @@ const pickupSurcharge = 0;
       Number(fare.fare)
     );
 
+    const giveawayPreview = await getRouteXGiveawayPreview(
+      req,
+      Number(fare.fare),
+      rideType === "scheduled" ? farePickupAt : null
+    );
+
+    if (giveawayPreview.discount > 0) {
+      loyaltyPreview.reward_id = null;
+      loyaltyPreview.discount = 0;
+    }
+
     const quotePayload = {
       stops,
+      giveaway: giveawayPreview,
       loyalty: loyaltyPreview,
       passenger_count: rideCapacity.passenger_count,
       ride_category: rideCapacity.ride_category,
@@ -10610,11 +11562,18 @@ const pickupSurcharge = 0;
     return res.json({
       stops,
       stop_count: stops.length,
+      giveaway_reward_id: giveawayPreview.reward_id ?? null,
+      giveaway_reward_amount: giveawayPreview.reward_amount ?? 0,
+      giveaway_discount: giveawayPreview.discount,
+      giveaway_applied: giveawayPreview.discount > 0,
+      giveaway_expires_at: giveawayPreview.expires_at,
       loyalty_discount: loyaltyPreview.discount,
       loyalty_applied: loyaltyPreview.discount > 0,
       passenger_amount: Math.max(
         0,
-        Number(fare.fare) - loyaltyPreview.discount
+        Number(fare.fare)
+          - loyaltyPreview.discount
+          - giveawayPreview.discount
       ),
       ...fare,
       fare_quote_token,
