@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 
 import { API_URL } from "../lib/api";
 import DriverMembershipAdmin from "./DriverMembershipAdmin";
+import LuckyFridayAdmin from "./LuckyFridayAdmin";
 import MonthlyTransportAdmin from "./MonthlyTransportAdmin";
 
 import {
@@ -40,7 +41,7 @@ type Section =
   | "passengers"
   | "analytics"
   | "monthly"
-  | "reimbursements" | "memberships";
+  | "reimbursements" | "memberships" | "giveaway";
 
 type DriverReimbursement = {
   id: string;
@@ -217,6 +218,7 @@ const NAV = [
   { id: "monthly", label: "Monthly Transport", icon: ClipboardList },
   { id: "reimbursements", label: "Driver Reimbursements", icon: Wallet },
   { id: "memberships", label: "Driver Memberships", icon: Wallet },
+  { id: "giveaway", label: "Lucky Friday", icon: CalendarDays },
 ] as const;
 
 const EMPTY_STATS: Stats = {
@@ -1676,6 +1678,10 @@ export default function AdminDashboardPage() {
           )}
           {section === "memberships" && (
             <DriverMembershipAdmin adminKey={adminKey} />
+          )}
+
+          {section === "giveaway" && (
+            <LuckyFridayAdmin adminKey={adminKey} />
           )}
 
           {section === "reimbursements" && (

@@ -125,6 +125,9 @@ export default function BookingTestPage() {
 
   const updateIntermediateStops = (stops: RouteXStop[]) => {
     setFareQuoteToken("");
+    setGiveawayDiscount(0);
+    setGiveawayRewardId(null);
+    setGiveawayExpiresAt(null);
     setFare("");
     setDistanceKm(null);
     setLoyaltyDiscount(0);
@@ -156,6 +159,13 @@ export default function BookingTestPage() {
 
   const [promoCode, setPromoCode] = useState("");
   const [loyaltyDiscount, setLoyaltyDiscount] = useState(0);
+  const [giveawayDiscount, setGiveawayDiscount] = useState(0);
+  const [giveawayRewardId, setGiveawayRewardId] = useState<string | null>(null);
+  const [giveawayExpiresAt, setGiveawayExpiresAt] = useState<string | null>(null);
+
+  const totalRideDiscount = giveawayDiscount > 0
+    ? giveawayDiscount
+    : loyaltyDiscount;
 
   const [passenger, setPassenger] = useState<any>(null);
 
@@ -207,6 +217,9 @@ export default function BookingTestPage() {
         availabilityStatus === "checking"
       ) {
         setFareQuoteToken("");
+        setGiveawayDiscount(0);
+        setGiveawayRewardId(null);
+        setGiveawayExpiresAt(null);
         setCalculatingFare(true);
         return;
       }
@@ -225,6 +238,9 @@ export default function BookingTestPage() {
       setPickupDistanceKm(null);
 
       setFareQuoteToken("");
+      setGiveawayDiscount(0);
+      setGiveawayRewardId(null);
+      setGiveawayExpiresAt(null);
 
       setCalculatingFare(false);
 
@@ -241,10 +257,14 @@ export default function BookingTestPage() {
           setLoyaltyDiscount(0);
         }
         setFareQuoteToken("");
+        setGiveawayDiscount(0);
+        setGiveawayRewardId(null);
+        setGiveawayExpiresAt(null);
 
         setFareError("");
 
         const params = new URLSearchParams({
+          supports_giveaway: "1",
           promo_code: promoCode.trim(),
           ride_type: rideType,
 
@@ -321,6 +341,10 @@ if (rideType === "scheduled") {
         const numericLoyaltyDiscount = Number(
           data.loyalty_discount || 0
         );
+        const numericGiveawayDiscount = Number(
+          data.giveaway_discount || 0
+        );
+
         const numericDistance = Number(data.distance_km);
         const quoteToken = String(data.fare_quote_token || "");
 
@@ -344,10 +368,30 @@ if (rideType === "scheduled") {
 
         // Only display a fare after validation succeeds.
         setFare(String(numericFare));
+        const validGiveawayDiscount =
+          Number.isFinite(numericGiveawayDiscount)
+            ? Math.max(0, Math.min(numericFare, numericGiveawayDiscount))
+            : 0;
+
+        setGiveawayDiscount(validGiveawayDiscount);
+        setGiveawayRewardId(
+          validGiveawayDiscount > 0 && data.giveaway_reward_id != null
+            ? String(data.giveaway_reward_id)
+            : null
+        );
+
+        setGiveawayExpiresAt(
+          validGiveawayDiscount > 0
+            ? data.giveaway_expires_at || null
+            : null
+        );
+
         setLoyaltyDiscount(
-          Number.isFinite(numericLoyaltyDiscount)
-            ? Math.max(0, Math.min(numericFare, numericLoyaltyDiscount))
-            : 0
+          validGiveawayDiscount > 0
+            ? 0
+            : Number.isFinite(numericLoyaltyDiscount)
+              ? Math.max(0, Math.min(numericFare, numericLoyaltyDiscount))
+              : 0
         );
         setFareError("");
         setDistanceKm(numericDistance);
@@ -392,6 +436,9 @@ if (rideType === "scheduled") {
           setPickupDistanceKm(null);
 
           setFareQuoteToken("");
+          setGiveawayDiscount(0);
+          setGiveawayRewardId(null);
+          setGiveawayExpiresAt(null);
         }
       } finally {
         if (!cancelled) setCalculatingFare(false);
@@ -1246,6 +1293,9 @@ if (rideType === "scheduled") {
         setFare("");
         setLoyaltyDiscount(0);
         setFareQuoteToken("");
+        setGiveawayDiscount(0);
+        setGiveawayRewardId(null);
+        setGiveawayExpiresAt(null);
         setFareRetryKey((value) => value + 1);
         showAppPopup(
           "Fare refreshed",
@@ -1259,6 +1309,9 @@ if (rideType === "scheduled") {
         setFare("");
         setLoyaltyDiscount(0);
         setFareQuoteToken("");
+        setGiveawayDiscount(0);
+        setGiveawayRewardId(null);
+        setGiveawayExpiresAt(null);
         setFareRetryKey((value) => value + 1);
 
         showAppPopup(
@@ -1924,8 +1977,9 @@ if (rideType === "scheduled") {
                   className="mt-2 px-1 text-[10px] leading-4 text-[#6c7280] dark:text-white/73"
                   role="status"
                 >
-                  WELCOME20 offers R20 off an eligible booking. RouteX will
-                  confirm eligibility when you submit your ride.
+                  {giveawayDiscount > 0
+                    ? "Your Lucky Friday reward takes priority. WELCOME20 will not be applied to this ride."
+                    : "WELCOME20 offers R20 off an eligible booking. RouteX will confirm eligibility when you submit your ride."}
                 </p>
               )}
             </section>
@@ -1936,6 +1990,9 @@ if (rideType === "scheduled") {
                 disabled={loading}
                 onChange={(count) => {
                   setFareQuoteToken("");
+                  setGiveawayDiscount(0);
+                  setGiveawayRewardId(null);
+                  setGiveawayExpiresAt(null);
                   setAvailableDrivers([]);
                   setFareError("");
                   setCalculatingFare(true);
@@ -2060,31 +2117,33 @@ if (rideType === "scheduled") {
                         : "Request RouteX"}
                   </p>
 
-                {(loyaltyDiscount === 0 || rideType === "scheduled" || calculatingFare) && (<p className="mt-0.5 text-[11px] font-semibold text-white/85">
+                {(totalRideDiscount === 0 || rideType === "scheduled" || calculatingFare) && (<p className="mt-0.5 text-[11px] font-semibold text-white/85">
                   {calculatingFare
                     ? "Calculating fare..."
                     : rideType === "scheduled"
                       ? fare
-                        ? `${formattedTravelDate} at ${pickupTime} · Total R${Math.max(0, Number(fare) - loyaltyDiscount)}`
+                        ? `${formattedTravelDate} at ${pickupTime} · Total R${Math.max(0, Number(fare) - totalRideDiscount)}`
                         : `${formattedTravelDate} at ${pickupTime} · Fare unavailable`
                       : fare
-                        ? `Estimated fare R${Math.max(0, Number(fare) - loyaltyDiscount)}`
+                        ? `Estimated fare R${Math.max(0, Number(fare) - totalRideDiscount)}`
                         : "Choose your route first"}
                 </p>)}
-                  {fare && !calculatingFare && loyaltyDiscount > 0 && (
+                  {fare && fareQuoteToken && !calculatingFare && totalRideDiscount > 0 && (
                     <span className="mt-1 flex items-center gap-1.5 text-[12px] font-bold text-[#69e6a6]">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-4 w-4" aria-hidden="true">
                         <rect x="3" y="8" width="18" height="4" rx="1" />
                         <path d="M5 12v9h14v-9M12 8v13M12 8C3 8 6 0 12 8M12 8c9 0 6-8 0 0" />
                       </svg>
-                      R{loyaltyDiscount} loyalty applied
+                      {giveawayDiscount > 0
+                        ? `R${giveawayDiscount} Lucky Friday reward applied`
+                        : `R${loyaltyDiscount} loyalty applied`}
                     </span>
                   )}
                 </div>
 
-                {fare && !calculatingFare && loyaltyDiscount > 0 && (
+                {fare && fareQuoteToken && !calculatingFare && totalRideDiscount > 0 && (
                   <span className="ml-auto mr-3 shrink-0 text-[23px] font-bold tracking-tight text-white">
-                    R{Math.max(0, Number(fare) - loyaltyDiscount)}
+                    R{Math.max(0, Number(fare) - totalRideDiscount)}
                   </span>
                 )}
 
@@ -2192,7 +2251,7 @@ if (rideType === "scheduled") {
                       </p>
 
                       <p className="mt-1 text-[27px] font-bold tracking-[-0.05em] text-[#e95432]">
-                        R{Math.max(0, Number(fare) - loyaltyDiscount)}
+                        R{Math.max(0, Number(fare) - totalRideDiscount)}
                       </p>
                     </div>
 
