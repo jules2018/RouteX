@@ -1,4 +1,4 @@
-﻿const { initializeApp, cert, getApps } = require("firebase-admin/app");
+const { initializeApp, cert, getApps } = require("firebase-admin/app");
 const { getMessaging } = require("firebase-admin/messaging");
 const pool = require("./db");
 const { isPushAccountAllowed } = require("./pushPolicy");
@@ -30,7 +30,8 @@ async function sendAccountPush({
   title,
   body,
   type,
-  entityId
+  entityId,
+  scheduledFare = false
 }) {
   if (process.env.ROUTEX_PUSH_ENABLED !== "true") {
     return { sent: 0, disabled: true };
@@ -56,13 +57,25 @@ async function sendAccountPush({
       : "passenger_id";
 
     const result = await pool.query(
-      `SELECT id, device_token
+      `SELECT id, device_token, app_version
        FROM public.routex_push_devices
        WHERE ${column} = $1
          AND enabled = true
          AND last_seen_at > now() - interval '7 days'`,
       [Number(accountId)]
     );
+
+    if (scheduledFare) {
+      const supportedVersions = String(
+        process.env.ROUTEX_SCHEDULED_FARE_PUSH_VERSIONS || ""
+      ).split(",").map(version => version.trim()).filter(Boolean);
+
+      result.rows = result.rows.filter(device =>
+        supportedVersions.includes(
+          String(device.app_version || "").trim()
+        )
+      );
+    }
 
     if (!result.rows.length) {
       return { sent: 0 };

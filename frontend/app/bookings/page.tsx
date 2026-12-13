@@ -50,7 +50,7 @@ function localDateString(date: Date) {
 }
 
 function getEarliestScheduledRide() {
-  const date = new Date(Date.now() + 5 * 60 * 1000);
+  const date = new Date(Date.now() + 15 * 60 * 1000);
 
   const roundedMinutes = Math.ceil((date.getMinutes() + (date.getSeconds() || date.getMilliseconds() ? 1 : 0)) / 5) * 5;
 
@@ -973,7 +973,7 @@ if (rideType === "scheduled") {
 
     current.setMinutes(current.getMinutes() + minutes);
 
-    const minimum = new Date(Date.now() + 5 * 60 * 1000);
+    const minimum = new Date(Date.now() + 15 * 60 * 1000);
 
     if (current < minimum) {
       const earliest = getEarliestScheduledRide();
@@ -1009,7 +1009,7 @@ if (rideType === "scheduled") {
   const scheduledTimeIsValid =
     rideType === "now" ||
     (!Number.isNaN(scheduledDateTime.getTime()) &&
-      scheduledDateTime.getTime() >= Date.now() + 5 * 60 * 1000);
+      scheduledDateTime.getTime() >= Date.now() + 15 * 60 * 1000);
 
   const canBook =
     Boolean(selectedPickup) &&
@@ -1231,7 +1231,7 @@ if (rideType === "scheduled") {
       showAppPopup(
         "Choose a later time",
 
-        "Scheduled rides must be booked at least 5 minutes before pickup.",
+        "Scheduled rides must be booked at least 15 minutes before pickup.",
 
         "error",
       );
@@ -1835,7 +1835,7 @@ if (rideType === "scheduled") {
                   </div>
                 </div>
 
-                {/* 5 MINUTE NOTICE */}
+                {/* 15 MINUTE NOTICE */}
 
                 <div
                   className="
@@ -1861,18 +1861,18 @@ if (rideType === "scheduled") {
   "
                 >
                   <p className="text-[10px] font-bold text-[#202c40] dark:text-[#f5f6f8]">
-                    Schedule at least 5 minutes ahead
+                    Schedule at least 15 minutes ahead
                   </p>
 
                   <p className="mt-0.5 text-[9px] leading-4 text-[#6c7280] dark:text-white/73">
-                    Scheduled rides must be booked at least 5 minutes before
+                    Scheduled rides must be booked at least 15 minutes before
                     pickup.
                   </p>
                 </div>
 
                 {!scheduledTimeIsValid && (
                   <p className="mt-2 text-[9px] font-semibold text-[#e66d4b]">
-                    Choose a pickup time at least 5 minutes from now.
+                    Choose a pickup time at least 15 minutes from now.
                   </p>
                 )}
               </section>
@@ -2004,15 +2004,16 @@ if (rideType === "scheduled") {
               />
             )}
 
-            {process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true" && rideType === "now" && (
+            {process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true" && (
               <section className="mt-3 rounded-[22px] border border-white/80 bg-[#e9edf4] p-2 shadow-[6px_6px_15px_#c7cbd4,-6px_-6px_15px_#ffffff] dark:border-[#424b59] dark:bg-[#292e37] dark:shadow-none">
                 <PassengerRegionalOffers
+  scheduledPickupAt={rideType === "scheduled" && scheduledTimeIsValid ? `${travelDate}T${pickupTime}:00+02:00` : undefined}
   stops={multiStopEnabled ? intermediateStops : undefined}
   passengerCount={xlEnabled ? passengerCount : undefined}
   suggestedFare={Number(fare) || 0}
   loyaltyDiscount={loyaltyDiscount}
   quoteToken={
-    xlEnabled && (calculatingFare || availabilityStatus !== "available")
+    calculatingFare || !scheduledTimeIsValid || (rideType === "now" && xlEnabled && availabilityStatus !== "available")
       ? ""
       : fareQuoteToken
   }
@@ -2100,6 +2101,7 @@ if (rideType === "scheduled") {
               <button
                 type="button"
 
+                hidden={process.env.NEXT_PUBLIC_ROUTEX_REGIONAL_OFFERS_ENABLED === "true"}
                 onClick={handleBooking}
 
                 disabled={!canBook}
