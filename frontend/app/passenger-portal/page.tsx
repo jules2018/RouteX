@@ -1502,7 +1502,7 @@ export default function PassengerPortalPage() {
               </span>
             </div>
 
-            <div className="mt-3 rounded-2xl border border-[#d5dce7] bg-[#f0f3f8] p-3 shadow-sm dark:border-[#465268]/40 dark:from-[#29364b] dark:to-[#202a3a] dark:shadow-[8px_8px_18px_#111722,-6px_-6px_14px_#354052]">
+            <div className="mt-3 rounded-[22px] bg-[#e9edf5] p-3 dark:bg-[#29364b] shadow-[6px_6px_14px_#c0cad9,-6px_-6px_14px_#ffffff] dark:shadow-[5px_5px_12px_#111722,-4px_-4px_10px_#354052]">
               <div className="flex items-center gap-3">
                 <div className="relative flex h-[48px] w-[48px] shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white bg-[#e9edf5] p-[4px] shadow-[5px_5px_11px_#bac5d5,-4px_-4px_10px_#ffffff] dark:border-[#53647d] dark:bg-[#29364b] dark:shadow-[5px_5px_10px_#111722]">
                   <div className="absolute inset-[4px] flex items-center justify-center rounded-full bg-[#dfe1e6] dark:bg-[#292c35]">
@@ -1530,12 +1530,12 @@ export default function PassengerPortalPage() {
                   <p className="text-[15px] font-bold tracking-tight">
                     {activeTrip.driver_name || "Your driver"}
                   </p>
-                  <p className="mt-1 truncate text-[13px] font-medium text-[#777a81] dark:text-[#aeb1bd]">
+                  <p className="mt-0.5 truncate text-[11px] font-medium text-[#777a81] dark:text-[#aeb1bd]">
                     {[activeTrip.vehicle_color, activeTrip.vehicle_type]
                       .filter(Boolean)
                       .join(" ") || "Vehicle assigned"}
                   </p>
-                  <p className="mt-1 text-[12px] font-bold tracking-wide text-[#687589] dark:text-[#aeb1bd]">
+                  <p className="mt-0.5 text-[11px] font-bold tracking-wide text-[#687589] dark:text-[#aeb1bd]">
                     {activeTrip.license_plate || ""}
                   </p>
                 </div>
@@ -1555,24 +1555,24 @@ export default function PassengerPortalPage() {
                 )}
               </div>
 
-              <div className="mt-3 border-y border-[#ccd5e2] px-1 py-3 dark:border-[#465268]">
+              <div className="mt-2 border-t border-[#ccd5e2] px-1 py-2 dark:border-[#465268]">
                 <RoutePoint
                   type="pickup"
                   label="Pickup"
                   value={activeTrip.pickup_address || "Pickup"}
                 />
                 <PassengerRouteStops ride={activeTrip} />
-                <div className="ml-[5px] h-4 border-l border-dashed border-[#b5b8be] dark:border-[#525662]" />
+                <div className="ml-[5px] h-2 border-l border-dashed border-[#b5b8be] dark:border-[#525662]" />
                 <RoutePoint
                   type="destination"
                   label="Destination"
                   value={activeTrip.dropoff_address || "Destination"}
                 />
               </div>
-              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#d5dce7] bg-[#edf1f7] px-3 py-2 dark:border-[#465268] dark:bg-[#29364b] dark:shadow-[5px_5px_12px_#151b25]">
+              <div className="mt-1 flex items-center justify-between gap-2 rounded-[14px] px-3 py-2 bg-gradient-to-br from-[#405674] to-[#202e43] text-white shadow-[6px_6px_14px_#c0cad9,-6px_-6px_14px_#ffffff] dark:shadow-[5px_5px_12px_#111722,-4px_-4px_10px_#354052]">
 
                 <div className="min-w-0 flex-1">
-                  <p className="text-[9px] font-bold uppercase tracking-[0.12em] text-[#687589] dark:text-[#aeb1bd]">
+                  <p className="text-[9px] font-bold uppercase tracking-[0.12em] text-white/75">
                     Your fare
                   </p>
 
@@ -1581,7 +1581,7 @@ export default function PassengerPortalPage() {
                   </p>
 
                   {Number(activeTrip.discount_amount || 0) > 0 && (
-                    <p className="mt-1 text-[10px] font-medium text-[#687589] dark:text-[#aeb1bd]">
+                    <p className="mt-1 text-[10px] font-medium text-white/75">
                       Original fare{" "}
                       <span className="line-through">
                         R{Number(activeTrip.fare_amount || 0).toFixed(0)}
@@ -1592,7 +1592,7 @@ export default function PassengerPortalPage() {
 
                 {Number(activeTrip.discount_amount || 0) > 0 && (
                   activeTrip.loyalty_applied === true ? (
-                    <div className="shrink-0 text-center text-[#19834b] dark:text-[#69e6a6]">
+                    <div className="shrink-0 text-center text-[#8be2af]">
                       <div className="flex items-center justify-center gap-1.5">
                         <svg
                           viewBox="0 0 24 24"
@@ -1627,7 +1627,7 @@ export default function PassengerPortalPage() {
               </div>
 
               <div
-                className="mt-3 grid grid-cols-2 gap-2 [&>*:last-child:nth-child(2)]:col-span-2"
+                className="mt-3 grid grid-cols-2 gap-3 [&>*:last-child:nth-child(odd)]:col-span-2"
               >
 {activeTrip.assigned_driver_id && (
                     <button
@@ -1635,17 +1635,10 @@ export default function PassengerPortalPage() {
                       onClick={() =>
                         router.push(`/passenger?booking=${activeTrip.id}`)
                       }
-                      className="col-span-2 flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#293a53] px-3 text-white transition active:scale-[0.98] dark:bg-[#354761]"
+                      className="flex min-h-[42px] items-center justify-center rounded-[13px] px-3 transition active:scale-95 bg-gradient-to-br from-[#405674] to-[#202e43] text-white shadow-[6px_6px_14px_#c0cad9,-6px_-6px_14px_#ffffff] dark:shadow-[5px_5px_12px_#111722,-4px_-4px_10px_#354052]"
                     >
-                      <svg
-                        viewBox="0 0 24 24"
-                        fill="currentColor"
-                        className="h-4 w-4 shrink-0 text-white"
-                        aria-hidden="true"
-                      >
-                        <path d="M21 3L15 21L10 14L3 9Z" />
-                      </svg>
-                      <span className="text-xs font-semibold">Track your driver</span>
+
+                      <span className="text-xs font-semibold">Track driver</span>
 
                     </button>
                   )}
@@ -1666,7 +1659,7 @@ export default function PassengerPortalPage() {
                     )}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex min-h-[44px] items-center justify-center rounded-xl border border-[#cbd5e1] bg-[#edf1f7] px-2 text-xs font-semibold text-[#354761] dark:border-[#465268] dark:bg-[#292e37] dark:text-white"
+                    className="flex min-h-[42px] items-center justify-center rounded-[13px] bg-[#e9edf5] px-3 text-xs font-bold text-[#263750] transition active:scale-95 dark:bg-[#35445c] dark:text-white shadow-[6px_6px_14px_#c0cad9,-6px_-6px_14px_#ffffff] dark:shadow-[5px_5px_12px_#111722,-4px_-4px_10px_#354052]"
                   >
                     Contact driver
                   </a>
@@ -1678,7 +1671,7 @@ export default function PassengerPortalPage() {
                   type="button"
                   disabled={cancellingRideId !== null}
                   onClick={() => cancelAcceptedRide(activeTrip.id)}
-                  className="mt-3 w-full rounded-xl border border-red-200 py-2 text-[10px] font-semibold text-red-600 dark:border-red-900 dark:text-red-400 disabled:opacity-50"
+                  className="mt-3 mx-auto block w-[55%] rounded-[12px] bg-[#e9edf5] py-2.5 text-[11px] font-bold text-[#d64c32] transition active:scale-95 dark:bg-[#35445c] dark:text-[#ff805d] disabled:opacity-50 shadow-[6px_6px_14px_#c0cad9,-6px_-6px_14px_#ffffff] dark:shadow-[5px_5px_12px_#111722,-4px_-4px_10px_#354052]"
                 >
                   {cancellingRideId === activeTrip.id ? "Cancelling..." : "Cancel ride"}
                 </button>
@@ -1690,14 +1683,13 @@ export default function PassengerPortalPage() {
                   Boolean(activeScheduledRide.pickup_location_confirmed_at)) && (
                 <>
                   {!activeScheduledRide.pickup_location_confirmed_at ? (
-                    <div className="mt-4 rounded-[17px] bg-white p-4 shadow-[5px_5px_12px_rgba(0,0,0,0.08),-5px_-5px_12px_rgba(255,255,255,1)] dark:bg-[#22252e] dark:shadow-[6px_6px_14px_rgba(0,0,0,0.48),-5px_-5px_12px_rgba(255,255,255,0.035)]">
+                    <div className="mt-3 border-t border-[#ccd5e2] px-1 pt-3 dark:border-[#465268]">
                       <p className="text-[11px] font-semibold text-[#17191f] dark:text-[#f5f5f7]">
                         Confirm your pickup location
                       </p>
 
                       <p className="mt-1 text-[9px] font-medium leading-relaxed text-[#85888f] dark:text-[#aeb1bd]">
-                        When you are at your pickup point, confirm your location
-                        so your driver can navigate directly to you.
+                        Confirm when you arrive at your pickup point.
                       </p>
 
                       <button
@@ -1705,13 +1697,13 @@ export default function PassengerPortalPage() {
                         onClick={() =>
                           confirmScheduledPickupLocation(activeScheduledRide.id)
                         }
-                        className="mt-3 w-full rounded-[14px] bg-[#ff6846] py-3 text-[10px] font-semibold text-white transition active:scale-[0.98]"
+                        className="mt-2 w-full rounded-[13px] py-2.5 text-xs font-bold transition active:scale-95 bg-gradient-to-br from-[#ff805d] to-[#e95432] text-white shadow-[6px_6px_14px_#c0cad9,-6px_-6px_14px_#ffffff] dark:shadow-[5px_5px_12px_#111722,-4px_-4px_10px_#354052]"
                       >
                         Confirm pickup location
                       </button>
                     </div>
                   ) : (
-                    <div className="mt-4 rounded-[17px] bg-white p-4 text-center shadow-[inset_3px_3px_7px_rgba(0,0,0,0.06),inset_-3px_-3px_7px_rgba(255,255,255,1)] dark:bg-[#22252e] dark:shadow-[inset_3px_3px_7px_rgba(0,0,0,0.52),inset_-3px_-3px_7px_rgba(255,255,255,0.035)]">
+                    <div className="mt-3 rounded-[14px] bg-[#e9edf5] p-3 text-center dark:bg-[#29364b] shadow-[6px_6px_14px_#c0cad9,-6px_-6px_14px_#ffffff] dark:shadow-[5px_5px_12px_#111722,-4px_-4px_10px_#354052]">
                       <p className="text-[11px] font-semibold text-[#17191f] dark:text-[#f5f5f7]">
                         ✓ Pickup location confirmed
                       </p>

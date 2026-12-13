@@ -1638,7 +1638,7 @@ function authenticateRouteXMultiStopBooking(req, res, next) {
 
 
 
-async function notifyDriverOpportunity(kind, entityId) {
+async function notifyDriverOpportunity(kind, entityId, scheduledFare = false) {
   if (process.env.ROUTEX_PUSH_ENABLED !== "true") return;
 
   try {
@@ -1724,7 +1724,8 @@ async function notifyDriverOpportunity(kind, entityId) {
               ? "A passenger submitted a fare offer. Open RouteX to respond."
               : "A delivery is available. Open RouteX to view the request.",
             type: isFare ? "new_fare_request" : "new_delivery",
-            entityId
+            entityId,
+            scheduledFare
           })
         )
       );
@@ -1894,9 +1895,9 @@ app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBoo
 
       matchingOpensAt = new Date(scheduledPickupAt.getTime() - 90 * 60 * 1000);
 
-      if (scheduledPickupAt.getTime() < Date.now() + 5 * 60 * 1000) {
+      if (scheduledPickupAt.getTime() < Date.now() + 15 * 60 * 1000) {
         return res.status(400).json({
-          error: "Scheduled pickup must be at least 5 minutes from now.",
+          error: "Scheduled pickup must be at least 15 minutes from now.",
         });
       }
     }
@@ -2257,7 +2258,7 @@ app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBoo
       if (!isScheduledRide) {
         const negotiating = await bookingClient.query(`
           SELECT id FROM routex_fare_requests
-          WHERE passenger_id = $1 AND status = 'open' AND expires_at > NOW()
+          WHERE passenger_id = $1 AND status = 'open' AND expires_at > NOW() AND COALESCE(ride_type,'now')='now'
           LIMIT 1
         `, [passenger_id]);
         if (negotiating.rowCount) {
@@ -2269,6 +2270,10 @@ app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBoo
         }
       }
 
+      if (isScheduledRide) {
+        const negotiating = await bookingClient.query(`SELECT id FROM routex_fare_requests WHERE passenger_id=$1 AND status='open' AND expires_at>NOW() AND ride_type='scheduled' AND scheduled_pickup_at > $2::timestamptz - INTERVAL '30 minutes' AND scheduled_pickup_at < $2::timestamptz + INTERVAL '30 minutes'`, [passenger_id, scheduledPickupAt]);
+        if (negotiating.rowCount) { await bookingClient.query('ROLLBACK'); return res.status(409).json({error:'Cancel your overlapping scheduled fare offer first.'}); }
+      }
       // Expire any old waiting request before checking for an active ride.
       await bookingClient.query(
         `
@@ -2909,6 +2914,7 @@ setInterval(async () => {
 
   try {
     await releaseScheduledBookings();
+    await releaseScheduledFareOffers();
   } catch (error) {
     console.error(
       "AUTOMATIC SCHEDULED RELEASE ERROR:",
@@ -2918,6 +2924,31 @@ setInterval(async () => {
     scheduledReleaseRunning = false;
   }
 }, 30 * 1000);
+
+async function releaseScheduledFareOffers() {
+  const released = await pool.query(`
+    UPDATE public.routex_fare_requests
+    SET matching_notified_at = NOW()
+    WHERE ride_type = 'scheduled'
+      AND status = 'open'
+      AND booking_id IS NULL
+      AND matching_notified_at IS NULL
+      AND matching_opens_at <= NOW()
+      AND scheduled_pickup_at > NOW()
+      AND expires_at > NOW()
+    RETURNING id
+  `);
+
+  for (const request of released.rows) {
+    await notifyDriverOpportunity("fare", request.id, true);
+  }
+
+  if (released.rowCount > 0) {
+    console.log(
+      `RELEASED ${released.rowCount} SCHEDULED FARE OFFER(S)`
+    );
+  }
+}
 
 async function releaseScheduledBookings() {
   try {
@@ -3040,6 +3071,7 @@ app.get("/passenger-scheduled-bookings/:passengerId", authenticatePackagePasseng
     const passengerId = req.authenticatedPassengerId; if (Number(req.params.passengerId) !== passengerId) return res.status(403).json({ error: "Access denied." });
 
     await releaseScheduledBookings();
+    await releaseScheduledFareOffers();
 
     const result = await pool.query(
       `
@@ -3114,6 +3146,7 @@ COALESCE(
 app.get("/scheduled-rides", authenticateDriver, async (req, res) => {
   try {
     await releaseScheduledBookings();
+    await releaseScheduledFareOffers();
 
     const result = await pool.query(
       `
@@ -9334,6 +9367,17 @@ const routexFareDistanceSQL = `(6371 * ACOS(LEAST(1, GREATEST(-1,
   COS(RADIANS($1)) * COS(RADIANS(current_lat)) * COS(RADIANS(current_lng) - RADIANS($2)) +
   SIN(RADIANS($1)) * SIN(RADIANS(current_lat)) ))))`;
 
+async function negotiatedPassengerConflict(client, passengerId, pickupAt) {
+  const result = await client.query(`SELECT id FROM trip_bookings WHERE passenger_id=$1
+    AND ride_type='scheduled' AND scheduled_pickup_at > $2::timestamptz - INTERVAL '30 minutes'
+    AND scheduled_pickup_at < $2::timestamptz + INTERVAL '30 minutes'
+    AND trip_status IN ('Scheduled','Waiting','Accepted','In Progress') LIMIT 1`, [passengerId,pickupAt]);
+  return result.rowCount > 0;
+}
+function negotiatedWindowOpen(request) {
+  return request.ride_type !== 'scheduled' || (new Date(request.matching_opens_at).getTime() <= Date.now() && new Date(request.scheduled_pickup_at).getTime() > Date.now());
+}
+
 app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger, async (req, res) => {
   try {
     const { fare_quote_token, pickup_address, dropoff_address, passenger_offer } = req.body;
@@ -9342,8 +9386,13 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       return res.status(400).json({ error: 'Valid addresses and offer of R20–R10,000 required.' });
     let quote;
     try { quote = verifyRouteXFareQuote(fare_quote_token); } catch { return res.status(409).json({ error: 'Fare quote expired. Refresh the suggested price.' }); }
-    if (!quote || quote.ride_type !== 'now' || !quote.fare || !Number.isFinite(Number(quote.fare.fare)))
-      return res.status(400).json({ error: 'A signed Ride Now quote is required.' });
+    if (!quote || !['now','scheduled'].includes(quote.ride_type) || !quote.fare || !Number.isFinite(Number(quote.fare.fare)))
+      return res.status(400).json({ error: 'A signed ride quote is required.' });
+    const scheduledPickup = quote.ride_type === 'scheduled' ? new Date(quote.scheduled_pickup_at) : null;
+    if (scheduledPickup && (!Number.isFinite(scheduledPickup.getTime()) || scheduledPickup.getTime() < Date.now() + 900000)) {
+      return res.status(400).json({error: 'Scheduled pickup must be at least 15 minutes from now.'});
+    }
+    const matchingOpens = scheduledPickup ? new Date(scheduledPickup.getTime() - 5400000) : null;
     let stops;
 
     try {
@@ -9420,8 +9469,7 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
     const coords = ['pickup_lat','pickup_lng','dropoff_lat','dropoff_lng'].map(k => Number(quote[k]));
     if (coords.some(n => !Number.isFinite(n)) || Math.abs(coords[0]) > 90 || Math.abs(coords[2]) > 90 || Math.abs(coords[1]) > 180 || Math.abs(coords[3]) > 180)
       return res.status(400).json({ error: 'Invalid route coordinates.' });
-    // Fare negotiation is available for all Ride Now routes, including local Upington.
-    // Scheduled rides are excluded by the signed quote ride_type check above.
+    // Scheduled negotiations use the signed pickup time and matching window.
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -9429,7 +9477,11 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       const existing = await client.query(`SELECT id FROM routex_fare_requests WHERE passenger_id=$1 AND status='open' AND expires_at>NOW() LIMIT 1`, [req.farePassengerId]);
       if (existing.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'You already have an active fare offer.', request_id: existing.rows[0].id }); }
       const activeRide = await client.query(`SELECT id FROM trip_bookings WHERE passenger_id=$1 AND ride_type='now' AND trip_status IN ('Waiting','Accepted','In Progress') LIMIT 1`, [req.farePassengerId]);
-      if (activeRide.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'You already have an active Ride Now booking.' }); }
+      if (!scheduledPickup && activeRide.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({ error: 'You already have an active Ride Now booking.' }); }
+      if (scheduledPickup && await negotiatedPassengerConflict(client, req.farePassengerId, scheduledPickup)) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({error: 'A scheduled ride already exists within 30 minutes.'});
+      }
       let expectedLoyaltyDiscount = null;
       let expectedGiveawayRewardId = null;
       let expectedGiveawayDiscount = null;
@@ -9442,7 +9494,7 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
           client,
           req.farePassengerId,
           offer,
-          null,
+          scheduledPickup,
           true
         );
 
@@ -9517,13 +9569,15 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       }
 
       const result = await client.query(`INSERT INTO routex_fare_requests
-        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW() + INTERVAL '15 minutes',$10,$11,$12,$13::jsonb,$14,$15)
-        RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount`,
-        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops),expectedGiveawayRewardId,expectedGiveawayDiscount]);
+        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount,ride_type,scheduled_pickup_at,matching_opens_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($17::timestamptz,NOW() + INTERVAL '15 minutes'),$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18)
+        RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount,ride_type,scheduled_pickup_at,matching_opens_at`,
+        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops),expectedGiveawayRewardId,expectedGiveawayDiscount,quote.ride_type,scheduledPickup,matchingOpens]);
       await client.query('COMMIT');
 
-      void notifyDriverOpportunity("fare", result.rows[0].id);
+      if (!scheduledPickup) {
+        void notifyDriverOpportunity("fare", result.rows[0].id);
+      }
 
       return res.status(201).json(result.rows[0]);
     } catch(e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
@@ -9532,9 +9586,21 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
 
 app.get('/regional-fare-requests/mine', fareOffersEnabled, authenticateFarePassenger, async (req,res) => {
   try {
-    const data = await pool.query(`SELECT r.*, COALESCE(json_agg(json_build_object('id',o.id,'driver_id',o.driver_id,'offered_fare',o.offered_fare,'response',o.response,'status',o.status)) FILTER (WHERE o.id IS NOT NULL), '[]') AS offers
-      FROM routex_fare_requests r LEFT JOIN routex_driver_offers o ON o.request_id=r.id
-      WHERE r.passenger_id=$1 GROUP BY r.id ORDER BY r.created_at DESC LIMIT 15`,[req.farePassengerId]);
+    const data = await pool.query(`SELECT r.*, COALESCE(
+        json_agg(json_build_object(
+          'id', o.id,
+          'driver_id', o.driver_id,
+          'driver_name', d.full_name,
+          'driver_profile_image', d.profile_image,
+          'offered_fare', o.offered_fare,
+          'response', o.response,
+          'status', o.status
+        )) FILTER (WHERE o.id IS NOT NULL), '[]'
+      ) AS offers
+      FROM routex_fare_requests r
+      LEFT JOIN routex_driver_offers o ON o.request_id = r.id
+      LEFT JOIN public.drivers d ON d.id = o.driver_id
+      WHERE r.passenger_id=$1 AND (COALESCE(r.ride_type,'now')='now' OR $2::boolean) GROUP BY r.id ORDER BY r.created_at DESC LIMIT 15`,[req.farePassengerId, req.query.supports_scheduled_offers === '1']);
     let loyaltyDiscount = 0;
 
     if (isRouteXLoyaltyEnabledFor(req.farePassengerId)) {
@@ -9573,6 +9639,7 @@ app.get('/regional-fare-requests/mine', fareOffersEnabled, authenticateFarePasse
 
         const giveawayDiscount =
           giveawayReward &&
+          (!request.scheduled_pickup_at || new Date(giveawayReward.expires_at) > new Date(request.scheduled_pickup_at)) &&
           request.status === "open" &&
           new Date(request.expires_at).getTime() > Date.now() &&
           offer.status === "active" &&
@@ -9641,7 +9708,7 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          r.intermediate_stops,
          r.passenger_offer,
          r.expires_at,
-         r.created_at,
+         r.created_at, r.ride_type, r.scheduled_pickup_at, r.matching_opens_at,
          o.response AS my_response,
          o.offered_fare AS my_fare,
          o.status AS my_status
@@ -9651,6 +9718,7 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          AND o.driver_id = $3
        WHERE r.status = 'open'
          AND r.expires_at > NOW()
+         AND (COALESCE(r.ride_type,'now') = 'now' OR ($4::boolean AND r.matching_opens_at <= NOW() AND r.scheduled_pickup_at > NOW()))
          AND EXISTS (
            SELECT 1 FROM public.drivers capacity_driver
            WHERE capacity_driver.id = $3
@@ -9694,7 +9762,7 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
 
        ORDER BY r.created_at DESC
        LIMIT 30`,
-      [current_lat, current_lng, req.authenticatedDriverId]
+      [current_lat, current_lng, req.authenticatedDriverId, req.query.supports_scheduled_offers === "1"]
     );
 
     // Calculate actual road distance using OSRM
@@ -9822,7 +9890,7 @@ async function applyNegotiatedRideGiveaway(
     client,
     booking.passenger_id,
     fare,
-    null,
+    booking.scheduled_pickup_at || null,
     true
   );
 
@@ -10009,7 +10077,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
       `, [requestId, passengerId]);
       const request = requestResult.rows[0];
       if (!request || request.status !== 'open' ||
-          request.booking_id != null || new Date(request.expires_at).getTime() <= Date.now()) {
+          (request.ride_type === "scheduled" && req.body.supports_scheduled_offers !== true) || !negotiatedWindowOpen(request) || request.booking_id != null || new Date(request.expires_at).getTime() <= Date.now()) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Another driver accepted this fare, or the request expired.' });
       }
@@ -10078,7 +10146,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         SELECT id FROM public.package_deliveries WHERE driver_id = $1
           AND status IN ('accepted', 'collected', 'in_transit') LIMIT 1
       `, [d.id]);
-      if (activeRide.rowCount || driverRide.rowCount || driverParcel.rowCount) {
+      if ((request.ride_type === 'scheduled' ? await negotiatedPassengerConflict(client, passengerId, request.scheduled_pickup_at) : activeRide.rowCount) || driverRide.rowCount || driverParcel.rowCount) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Passenger or driver already has an active trip or delivery.' });
       }
@@ -10088,13 +10156,13 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
            pickup_address, dropoff_address, travel_date,
            booking_status, trip_status, assigned_driver_id,
            pickup_lat, pickup_lng, destination_lat, destination_lng,
-           ride_type, accepted_at, passenger_count, ride_category)
-        VALUES ($1,$2,0,$2,$3,$4,(NOW() AT TIME ZONE 'Africa/Johannesburg')::date,
-                'Accepted','Accepted',$5,$6,$7,$8,$9,'now',NOW(),$10,$11)
+           ride_type, accepted_at, passenger_count, ride_category, scheduled_pickup_at, matching_opens_at)
+        VALUES ($1,$2,0,$2,$3,$4,(COALESCE($13::timestamptz,NOW()) AT TIME ZONE 'Africa/Johannesburg')::date,
+                'Accepted','Accepted',$5,$6,$7,$8,$9,$12,NOW(),$10,$11,$13,$14)
         RETURNING *
       `, [passengerId, agreedFare, request.pickup_address, request.dropoff_address,
           d.id, request.pickup_lat, request.pickup_lng,
-          request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category]);
+          request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category, request.ride_type || "now", request.scheduled_pickup_at || null, request.matching_opens_at || null]);
       await saveNegotiatedRouteXStops(
         client,
         bookingResult.rows[0].id,
@@ -10238,6 +10306,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
     const request=await client.query(`SELECT * FROM routex_fare_requests WHERE id=$1 AND status='open' AND expires_at>NOW() FOR UPDATE`,[req.params.id]);
     if (!request.rowCount) {await client.query('ROLLBACK');return res.status(409).json({error:'Offer is no longer open.'});}
     const d=driver.rows[0],r=request.rows[0];
+    if ((r.ride_type === "scheduled" && req.body.supports_scheduled_offers !== true) || !negotiatedWindowOpen(r)) { await client.query('ROLLBACK'); return res.status(409).json({error:'Scheduled matching is not open.'}); }
     if (response === 'counter' &&
         !matchesRegionalRouteAcknowledgement(
           r, req.body?.acknowledged_stops
@@ -10283,7 +10352,8 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         title: "RouteX - New counteroffer",
         body: "A driver has submitted a counteroffer. Open RouteX to review it.",
         type: "fare_counteroffer",
-        entityId: r.id
+        entityId: r.id,
+        scheduledFare: r.ride_type === "scheduled"
       }).catch(() => {});
     }
 
@@ -10377,7 +10447,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
     );
 
     const found = await client.query(`
-      SELECT id, passenger_offer, expected_loyalty_discount, expected_giveaway_reward_id, expected_giveaway_discount, ride_category
+      SELECT id, passenger_offer, expected_loyalty_discount, expected_giveaway_reward_id, expected_giveaway_discount, ride_category, scheduled_pickup_at
       FROM routex_fare_requests
       WHERE id = $1
         AND passenger_id = $2
@@ -10420,7 +10490,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
         client,
         req.farePassengerId,
         fare,
-        null,
+        previous.scheduled_pickup_at || null,
         true
       );
 
@@ -10699,7 +10769,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
       SELECT * FROM routex_fare_requests WHERE id = $1 AND passenger_id = $2 FOR UPDATE
     `, [requestId, req.farePassengerId]);
     const request = requestResult.rows[0];
-    if (!request || request.status !== 'open' || new Date(request.expires_at).getTime() <= Date.now()) {
+    if (!request || request.status !== 'open' || !negotiatedWindowOpen(request) || new Date(request.expires_at).getTime() <= Date.now()) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This fare request is closed or expired.' });
     }
@@ -10757,13 +10827,13 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
     `, [req.farePassengerId]);
     const driverRide = await client.query(`
       SELECT id FROM trip_bookings WHERE assigned_driver_id = $1
-        AND trip_status IN ('Accepted','In Progress') LIMIT 1
+          AND trip_status IN ('Accepted', 'In Progress') LIMIT 1
     `, [driverId]);
     const driverParcel = await client.query(`
       SELECT id FROM public.package_deliveries WHERE driver_id = $1
         AND status IN ('accepted','collected','in_transit') LIMIT 1
     `, [driverId]);
-    if (activeRide.rowCount || driverRide.rowCount || driverParcel.rowCount) {
+    if ((request.ride_type === 'scheduled' ? await negotiatedPassengerConflict(client, req.farePassengerId, request.scheduled_pickup_at) : activeRide.rowCount) || driverRide.rowCount || driverParcel.rowCount) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Passenger or driver already has an active trip or delivery.' });
     }
@@ -10773,12 +10843,12 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
          pickup_address, dropoff_address, travel_date,
          booking_status, trip_status, assigned_driver_id,
          pickup_lat, pickup_lng, destination_lat, destination_lng,
-         ride_type, accepted_at, passenger_count, ride_category)
-      VALUES ($1,$2,0,$2,$3,$4,(NOW() AT TIME ZONE 'Africa/Johannesburg')::date,
-              'Accepted','Accepted',$5,$6,$7,$8,$9,'now',NOW(),$10,$11)
+         ride_type, accepted_at, passenger_count, ride_category, scheduled_pickup_at, matching_opens_at)
+      VALUES ($1,$2,0,$2,$3,$4,(COALESCE($13::timestamptz,NOW()) AT TIME ZONE 'Africa/Johannesburg')::date,
+              'Accepted','Accepted',$5,$6,$7,$8,$9,$12,NOW(),$10,$11,$13,$14)
       RETURNING *
     `, [req.farePassengerId, agreedFare, request.pickup_address, request.dropoff_address,
-        driverId, request.pickup_lat, request.pickup_lng, request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category]);
+        driverId, request.pickup_lat, request.pickup_lng, request.dropoff_lat, request.dropoff_lng, request.passenger_count, request.ride_category, request.ride_type || "now", request.scheduled_pickup_at || null, request.matching_opens_at || null]);
     await saveNegotiatedRouteXStops(
         client,
         bookingResult.rows[0].id,
@@ -10843,7 +10913,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
     `, [requestId, offerId]);
     await client.query(`
       INSERT INTO notifications (recipient_type, recipient_id, title, message)
-      VALUES ('passenger', $1, 'Driver Assigned', 'Your negotiated fare is confirmed. Your driver is on the way.')
+      VALUES ('passenger', $1, 'Driver Assigned', 'Your negotiated fare is confirmed. View your booking for pickup details.')
     `, [req.farePassengerId]);
     await client.query('COMMIT');
 
@@ -11471,10 +11541,10 @@ if (rideType === "scheduled") {
 
   if (
     Number.isNaN(farePickupAt.getTime()) ||
-    farePickupAt.getTime() < Date.now() + 5 * 60 * 1000
+    farePickupAt.getTime() < Date.now() + 15 * 60 * 1000
   ) {
     return res.status(400).json({
-      error: "Scheduled pickup must be at least 5 minutes from now.",
+      error: "Scheduled pickup must be at least 15 minutes from now.",
     });
   }
 }
