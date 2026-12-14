@@ -573,7 +573,7 @@ export default function LuckyFriday({
               <span className="text-3xl">{"\uD83C\uDF81"}</span>
               <span className="min-w-0 flex-1">
                 <strong className="block text-sm text-[#ffdb65]">
-                  Thank Ride It's Friday!
+                  Fridays Just Got Luckier!
                 </strong>
                 <span className="mt-1 block text-xs">
                   {stage === "entered"
@@ -588,7 +588,7 @@ export default function LuckyFriday({
 
             <button
               type="button"
-              aria-label="Close Thank Ride It's Friday!"
+              aria-label="Close Fridays Just Got Luckier!"
               onClick={() => setCollapsed(true)}
               className="absolute right-3 top-3 z-20 grid h-8 w-8 place-items-center rounded-full bg-black/20 text-xl text-white hover:bg-black/40">
               {"\u00D7"}
@@ -616,7 +616,7 @@ export default function LuckyFriday({
                 </p>
 
                 <h2 className="mt-2 text-[27px] font-extrabold leading-tight tracking-tight">
-                  Thank Ride It's Friday!
+                  Fridays Just Got Luckier!
                 </h2>
 
                 <p className="mt-1 text-[13px]">
@@ -626,7 +626,7 @@ export default function LuckyFriday({
                 </p>
 
                 <p className="text-[58px] font-black leading-tight tracking-[-.06em] text-[#ffdb65]">
-                  {formatPrize(competition?.prize_amount)}
+                  WIN {formatPrize(competition?.prize_amount)}
                 </p>
 
                 <p className="text-xs">
