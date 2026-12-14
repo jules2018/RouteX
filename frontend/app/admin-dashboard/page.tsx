@@ -238,20 +238,22 @@ function formatWhatsAppNumber(phone: string) {
 }
 
 function passengerMessage(passenger: Passenger) {
-  return `Hallo ${passenger.full_name || "daar"}! 👋
+  return `Hi ${passenger.full_name || "there"}! 👋
 
-*RouteX groei saam met Upington!*
+🍀 *Fridays Just Got Luckier!*
 
-Ontdek ons nuwe funksies, aflewerings en beplande maandelikse vervoer.
+At RouteX, you're part of the family, and we love rewarding our loyal customers! 💙
 
-🎁 Voltooi 10 ritte en kry *R20 afslag op jou volgende rit!*
+🎁 Stand a chance to *WIN R60 towards your next ride!*
 
-Bespreek jou volgende rit hier:
-https://routex-frontend.onrender.com/
+Log in and tap *“I'm feeling lucky!”* to enter for FREE.
 
-🧡 *Jou dorp. Jou vervoer. Jou keuse.*
+📅 Every Friday at 12:00.
+🔗 https://routex-frontend.onrender.com/
 
-Antwoord STOP indien jy nie verdere bemarkingsboodskappe wil ontvang nie.`;
+Someone has to win… why not you? 😉🤞
+
+Reply STOP to opt out of marketing messages.`;
 }
 
 function SectionHeading({
