@@ -8357,6 +8357,140 @@ function authenticateReimbursementAdmin(req, res, next) {
   next();
 }
 
+app.get("/admin/live-negotiations",
+  authenticateReimbursementAdmin,
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        WITH recent_requests AS (
+          SELECT r.*
+          FROM public.routex_fare_requests r
+          WHERE (
+            r.created_at >= NOW() - INTERVAL '30 days'
+            OR (r.status = 'open' AND r.expires_at > NOW())
+          )
+          ORDER BY
+            CASE
+              WHEN r.status = 'open' AND r.expires_at > NOW()
+              THEN 0 ELSE 1
+            END,
+            r.created_at DESC
+          LIMIT 200
+        )
+        SELECT
+          r.id,
+          r.passenger_id,
+          p.full_name AS passenger_name,
+          p.profile_image AS passenger_profile_image,
+          r.pickup_address,
+          r.dropoff_address,
+          r.intermediate_stops,
+          r.passenger_count,
+          r.ride_category,
+          r.ride_type,
+          r.suggested_fare,
+          r.passenger_offer,
+          r.agreed_fare,
+          r.selected_driver_id,
+          sd.full_name AS selected_driver_name,
+          r.booking_id,
+          r.status,
+          r.created_at,
+          r.updated_at,
+          r.expires_at,
+          r.scheduled_pickup_at,
+          r.matching_opens_at,
+
+          CASE
+            WHEN r.status = 'open'
+              AND (
+                r.expires_at <= NOW()
+                OR (
+                  r.ride_type = 'scheduled'
+                  AND r.scheduled_pickup_at <= NOW()
+                )
+              )
+              THEN 'expired'
+            WHEN r.status = 'open'
+              AND r.ride_type = 'scheduled'
+              AND r.matching_opens_at > NOW()
+              THEN 'awaiting_matching'
+            ELSE r.status
+          END AS display_status,
+
+          COALESCE((
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'id', o.id,
+                'driver_id', o.driver_id,
+                'driver_name', d.full_name,
+                'driver_profile_image', d.profile_image,
+                'offered_fare', o.offered_fare,
+                'response', o.response,
+                'status', o.status,
+                'created_at', o.created_at,
+                'updated_at', o.updated_at
+              )
+              ORDER BY o.updated_at DESC, o.id DESC
+            )
+            FROM public.routex_driver_offers o
+            LEFT JOIN public.drivers d
+              ON d.id = o.driver_id
+            WHERE o.request_id = r.id
+          ), '[]'::jsonb) AS driver_offers,
+
+          COALESCE((
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'id', e.id,
+                'event_type', e.event_type,
+                'driver_id', e.driver_id,
+                'driver_name', ed.full_name,
+                'previous_fare', e.previous_fare,
+                'new_fare', e.new_fare,
+                'previous_status', e.previous_status,
+                'new_status', e.new_status,
+                'booking_id', e.booking_id,
+                'created_at', e.created_at
+              )
+              ORDER BY e.id ASC
+            )
+            FROM public.routex_negotiation_events e
+            LEFT JOIN public.drivers ed
+              ON ed.id = e.driver_id
+            WHERE e.request_id = r.id
+          ), '[]'::jsonb) AS events
+
+        FROM recent_requests r
+        LEFT JOIN public.passengers p
+          ON p.id = r.passenger_id
+        LEFT JOIN public.drivers sd
+          ON sd.id = r.selected_driver_id
+
+        ORDER BY
+          CASE
+            WHEN r.status = 'open' AND r.expires_at > NOW()
+            THEN 0 ELSE 1
+          END,
+          r.created_at DESC
+      `);
+
+      res.set("Cache-Control", "no-store");
+
+      return res.json({
+        server_time: new Date().toISOString(),
+        requests: result.rows
+      });
+
+    } catch (error) {
+      console.error("ADMIN LIVE NEGOTIATIONS ERROR:", error);
+
+      return res.status(500).json({
+        error: "Unable to load live negotiations."
+      });
+    }
+  }
+);
 app.get("/admin/scheduled-requests",
   authenticateReimbursementAdmin,
   async (req, res) => {

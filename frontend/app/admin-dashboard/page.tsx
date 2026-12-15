@@ -32,10 +32,13 @@ import {
   X,
 } from "lucide-react";
 
+import LiveNegotiations from "./LiveNegotiations";
+
 type Section =
   | "overview"
   | "operations"
   | "bookings"
+  | "negotiations"
   | "deliveries"
   | "drivers"
   | "passengers"
@@ -220,6 +223,7 @@ const NAV = [
   { id: "operations", label: "Live operations", icon: Activity },
 
   { id: "bookings", label: "Bookings", icon: CalendarDays },
+  { id: "negotiations", label: "Live Negotiations", icon: Activity },
   { id: "deliveries", label: "Package Deliveries", icon: ClipboardList },
 
   { id: "drivers", label: "Drivers", icon: CarFront },
@@ -2402,6 +2406,13 @@ const loadBookings = useCallback(async () => {
                 </div>
               </section>
             </>
+          )}
+
+          {section === "negotiations" && (
+            <LiveNegotiations
+              apiUrl={API_URL}
+              adminKey={adminKey || ""}
+            />
           )}
 
           {section === "bookings" && (
