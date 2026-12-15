@@ -1893,11 +1893,11 @@ app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBoo
         });
       }
 
-      matchingOpensAt = new Date(scheduledPickupAt.getTime() - 90 * 60 * 1000);
+      matchingOpensAt = routexScheduledMatchingOpens(scheduledPickupAt);
 
-      if (scheduledPickupAt.getTime() < Date.now() + 15 * 60 * 1000) {
+      if (scheduledPickupAt.getTime() < Date.now() + 5 * 60 * 1000) {
         return res.status(400).json({
-          error: "Scheduled pickup must be at least 15 minutes from now.",
+          error: "Scheduled pickup must be at least 5 minutes from now.",
         });
       }
     }
@@ -2928,12 +2928,16 @@ setInterval(async () => {
 async function releaseScheduledFareOffers() {
   const released = await pool.query(`
     UPDATE public.routex_fare_requests
-    SET matching_notified_at = NOW()
+    SET
+      matching_notified_at = NOW(),
+      matching_opens_at = LEAST(matching_opens_at, NOW())
     WHERE ride_type = 'scheduled'
       AND status = 'open'
       AND booking_id IS NULL
       AND matching_notified_at IS NULL
-      AND matching_opens_at <= NOW()
+      AND (
+        matching_opens_at <= NOW()
+      )
       AND scheduled_pickup_at > NOW()
       AND expires_at > NOW()
     RETURNING id
@@ -2962,11 +2966,14 @@ async function releaseScheduledBookings() {
         SET
           booking_status = 'Waiting',
           trip_status = 'Waiting',
+          matching_opens_at = LEAST(matching_opens_at, NOW()),
           expires_at = scheduled_pickup_at
         WHERE booking_status = 'Scheduled'
           AND trip_status = 'Scheduled'
           AND matching_opens_at IS NOT NULL
-          AND matching_opens_at <= NOW()
+          AND (
+        matching_opens_at <= NOW()
+      )
           AND scheduled_pickup_at > NOW()
         RETURNING *
       `,
@@ -8350,6 +8357,52 @@ function authenticateReimbursementAdmin(req, res, next) {
   next();
 }
 
+app.get("/admin/scheduled-requests",
+  authenticateReimbursementAdmin,
+  async (req, res) => {
+    try {
+      const result = await pool.query(`
+        SELECT
+          r.id,
+          r.passenger_id,
+          p.full_name AS passenger_name,
+          p.phone AS passenger_phone,
+          r.pickup_address,
+          r.dropoff_address,
+          r.passenger_offer,
+          r.suggested_fare,
+          r.passenger_count,
+          r.ride_category,
+          r.scheduled_pickup_at,
+          r.matching_opens_at,
+          r.matching_notified_at,
+          r.created_at,
+          r.expires_at,
+          CASE
+            WHEN r.matching_opens_at <= NOW()
+            THEN 'Awaiting driver'
+            ELSE 'Awaiting matching'
+          END AS display_status
+        FROM public.routex_fare_requests r
+        LEFT JOIN public.passengers p
+          ON p.id = r.passenger_id
+        WHERE r.ride_type = 'scheduled'
+          AND r.status = 'open'
+          AND r.booking_id IS NULL
+          AND r.expires_at > NOW()
+          AND r.scheduled_pickup_at > NOW()
+        ORDER BY r.scheduled_pickup_at ASC
+      `);
+
+      return res.json(result.rows);
+    } catch (error) {
+      console.error("ADMIN SCHEDULED REQUESTS ERROR:", error);
+      return res.status(500).json({
+        error: "Unable to load scheduled requests"
+      });
+    }
+  }
+);
 app.get("/admin/driver-reimbursements",
   authenticateReimbursementAdmin,
   async (req, res) => {
@@ -9374,8 +9427,28 @@ async function negotiatedPassengerConflict(client, passengerId, pickupAt) {
     AND trip_status IN ('Scheduled','Waiting','Accepted','In Progress') LIMIT 1`, [passengerId,pickupAt]);
   return result.rowCount > 0;
 }
+function routexScheduledMatchingOpens(pickupAt) {
+  const now = new Date();
+
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Johannesburg",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  });
+
+  const sameDay =
+    formatter.format(pickupAt) === formatter.format(now);
+
+  return sameDay
+    ? now
+    : new Date(pickupAt.getTime() - 90 * 60 * 1000);
+}
 function negotiatedWindowOpen(request) {
-  return request.ride_type !== 'scheduled' || (new Date(request.matching_opens_at).getTime() <= Date.now() && new Date(request.scheduled_pickup_at).getTime() > Date.now());
+  return request.ride_type !== 'scheduled' || ((
+    new Date(request.matching_opens_at).getTime() <= Date.now()
+
+) && new Date(request.scheduled_pickup_at).getTime() > Date.now());
 }
 
 app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger, async (req, res) => {
@@ -9389,10 +9462,10 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
     if (!quote || !['now','scheduled'].includes(quote.ride_type) || !quote.fare || !Number.isFinite(Number(quote.fare.fare)))
       return res.status(400).json({ error: 'A signed ride quote is required.' });
     const scheduledPickup = quote.ride_type === 'scheduled' ? new Date(quote.scheduled_pickup_at) : null;
-    if (scheduledPickup && (!Number.isFinite(scheduledPickup.getTime()) || scheduledPickup.getTime() < Date.now() + 900000)) {
-      return res.status(400).json({error: 'Scheduled pickup must be at least 15 minutes from now.'});
+    if (scheduledPickup && (!Number.isFinite(scheduledPickup.getTime()) || scheduledPickup.getTime() < Date.now() + 300000)) {
+      return res.status(400).json({error: 'Scheduled pickup must be at least 5 minutes from now.'});
     }
-    const matchingOpens = scheduledPickup ? new Date(scheduledPickup.getTime() - 5400000) : null;
+    const matchingOpens = scheduledPickup ? routexScheduledMatchingOpens(scheduledPickup) : null;
     let stops;
 
     try {
@@ -9718,7 +9791,9 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          AND o.driver_id = $3
        WHERE r.status = 'open'
          AND r.expires_at > NOW()
-         AND (COALESCE(r.ride_type,'now') = 'now' OR ($4::boolean AND r.matching_opens_at <= NOW() AND r.scheduled_pickup_at > NOW()))
+         AND (COALESCE(r.ride_type,'now') = 'now' OR ($4::boolean AND (
+    r.matching_opens_at <= NOW()
+) AND r.scheduled_pickup_at > NOW()))
          AND EXISTS (
            SELECT 1 FROM public.drivers capacity_driver
            WHERE capacity_driver.id = $3
@@ -11541,10 +11616,10 @@ if (rideType === "scheduled") {
 
   if (
     Number.isNaN(farePickupAt.getTime()) ||
-    farePickupAt.getTime() < Date.now() + 15 * 60 * 1000
+    farePickupAt.getTime() < Date.now() + 5 * 60 * 1000
   ) {
     return res.status(400).json({
-      error: "Scheduled pickup must be at least 15 minutes from now.",
+      error: "Scheduled pickup must be at least 5 minutes from now.",
     });
   }
 }
@@ -12561,7 +12636,7 @@ const validStartDate = (value) => {
               ]
     );
 
-  
+
 
     return res.status(201).json({
       success: true,

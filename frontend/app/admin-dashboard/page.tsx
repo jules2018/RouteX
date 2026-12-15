@@ -118,6 +118,18 @@ type Application = {
 
 type Passenger = { id: number; full_name: string; phone: string };
 
+type ScheduledRequest = {
+  id: number;
+  passenger_id: number;
+  passenger_name: string | null;
+  pickup_address: string;
+  dropoff_address: string;
+  passenger_offer: number | string;
+  passenger_count: number;
+  scheduled_pickup_at: string;
+  matching_opens_at: string;
+  display_status: string;
+};
 type Booking = {
   id: number;
   passenger_id: number | null;
@@ -356,7 +368,9 @@ export default function AdminDashboardPage() {
   const [passengers, setPassengers] = useState<Passenger[]>([]);
 
   const [drivers, setDrivers] = useState<Driver[]>([]);
-  const [bookings, setBookings] = useState<Booking[]>([]);
+    const [scheduledRequests, setScheduledRequests] = useState<ScheduledRequest[]>([]);
+  const [scheduledError, setScheduledError] = useState("");
+const [bookings, setBookings] = useState<Booking[]>([]);
   const [bookingError, setBookingError] = useState("");
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingFilter, setBookingFilter] = useState("all");
@@ -498,7 +512,36 @@ export default function AdminDashboardPage() {
     return () => window.clearInterval(timer);
   }, [loadDrivers]);
 
-  const loadBookings = useCallback(async () => {
+    const loadScheduledRequests = useCallback(async () => {
+    if (!adminKey) {
+      setScheduledRequests([]);
+      setScheduledError("");
+      return;
+    }
+
+    try {
+      const response = await fetch(`${API_URL}/admin/scheduled-requests`, {
+        cache: "no-store",
+        headers: { "X-RouteX-Admin-Key": adminKey },
+      });
+
+      if (!response.ok) {
+        throw new Error(`Scheduled requests unavailable (${response.status})`);
+      }
+
+      const data = await response.json();
+      setScheduledRequests(Array.isArray(data) ? data : []);
+      setScheduledError("");
+    } catch (error) {
+      setScheduledError(
+        error instanceof Error
+          ? error.message
+          : "Unable to load scheduled requests"
+      );
+    }
+  }, [adminKey]);
+const loadBookings = useCallback(async () => {
+    void loadScheduledRequests();
     if (!adminKey) {
       setBookings([]);
       setBookingError("");
@@ -528,7 +571,7 @@ export default function AdminDashboardPage() {
     } finally {
       setBookingLoading(false);
     }
-  }, [adminKey]);
+  }, [adminKey, loadScheduledRequests]);
 
   useEffect(() => {
     if (section !== "bookings" && section !== "operations" && section !== "overview") return;
@@ -2386,7 +2429,76 @@ export default function AdminDashboardPage() {
                   icon={Search}
                 />
               </div>
-              <div className="mb-4 flex flex-wrap items-center gap-3">
+                            {adminKey && (
+                <section className="mb-6 rounded-2xl border border-[#353942] bg-[#1e2127] p-5">
+                  <div className="mb-4 flex items-center justify-between gap-3">
+                    <h3 className="text-lg font-black text-white">
+                      Pending scheduled requests
+                    </h3>
+                    <span className="rounded-full bg-white/10 px-3 py-1 text-xs text-white">
+                      {scheduledRequests.length}
+                    </span>
+                  </div>
+
+                  {scheduledError ? (
+                    <p role="alert" className="text-sm text-red-300">
+                      {scheduledError}
+                    </p>
+                  ) : scheduledRequests.length === 0 ? (
+                    <p className="text-sm text-white/50">
+                      No pending scheduled requests.
+                    </p>
+                  ) : (
+                    <div className="grid gap-3 xl:grid-cols-2">
+                      {scheduledRequests.map((request) => (
+                        <article
+                          key={request.id}
+                          className="rounded-xl border border-white/10 bg-white/5 p-4"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-sm font-bold text-white">
+                              {request.passenger_name || `Passenger #${request.passenger_id}`}
+                            </p>
+                            <span className="rounded-full bg-amber-500/15 px-3 py-1 text-xs text-amber-300">
+                              {request.display_status}
+                            </span>
+                          </div>
+
+                          <p className="mt-1 text-xs text-white/50">
+                            Request #{request.id}
+                          </p>
+
+                          <p className="mt-3 text-sm font-semibold text-[#ff754d]">
+                            {new Date(request.scheduled_pickup_at).toLocaleString("en-ZA", {
+                              timeZone: "Africa/Johannesburg",
+                              weekday: "long",
+                              day: "numeric",
+                              month: "short",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </p>
+
+                          <div className="mt-3 space-y-2 text-sm text-white/80">
+                            <p>From: {request.pickup_address}</p>
+                            <p>To: {request.dropoff_address}</p>
+                          </div>
+
+                          <div className="mt-4 flex items-center justify-between border-t border-white/10 pt-3">
+                            <span className="text-lg font-black text-green-400">
+                              R{Number(request.passenger_offer).toFixed(2)}
+                            </span>
+                            <span className="text-xs text-white/60">
+                              {request.passenger_count} passenger(s)
+                            </span>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+<div className="mb-4 flex flex-wrap items-center gap-3">
                 <div className="relative min-w-[220px] flex-1">
                   <Search
                     size={16}
