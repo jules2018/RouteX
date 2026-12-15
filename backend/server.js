@@ -9784,8 +9784,12 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          r.created_at, r.ride_type, r.scheduled_pickup_at, r.matching_opens_at,
          o.response AS my_response,
          o.offered_fare AS my_fare,
-         o.status AS my_status
+         o.status AS my_status,
+         p.full_name AS passenger_name,
+         p.profile_image AS passenger_profile_image
        FROM routex_fare_requests r
+       LEFT JOIN public.passengers p
+         ON p.id = r.passenger_id
        LEFT JOIN routex_driver_offers o
          ON o.request_id = r.id
          AND o.driver_id = $3

@@ -1038,6 +1038,8 @@ Your submitted route is fixed. Cancel this offer to change your journey.
 }
 
 type DriverRequest = {
+  passenger_name?: string | null;
+  passenger_profile_image?: string | null;
   scheduled_pickup_at?: string | null;
   intermediate_stops?: Array<{
     stop_order: number;
@@ -1157,12 +1159,67 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
   return <section className="my-4 rounded-[24px] bg-[#e9eef6] p-3 text-[#172334] shadow-[9px_9px_22px_#c8d0dc,-9px_-9px_22px_#ffffff] dark:bg-[#28384d] dark:text-white dark:shadow-[8px_8px_18px_#172334,-8px_-8px_18px_#354a64]">
     <h3 className="text-[16px] font-bold">Fare offers</h3>
     <p className="mt-1 text-xs opacity-70">Review passenger offers and respond with your price.</p>
-    {!isAvailable ? <p className="mt-2 text-xs">Go online and set Available to view requests.</p> : requests.length === 0 ? <p className="mt-2 text-xs">No fare offers available right now.</p> : requests.map(r => <div key={r.id} className="mt-3 rounded-[19px] bg-[#e9eef6] p-3 text-xs shadow-[inset_5px_5px_11px_#cbd3df,inset_-5px_-5px_11px_#ffffff] dark:bg-[#28384d] dark:shadow-[inset_5px_5px_11px_#182638,inset_-5px_-5px_11px_#354a64]">
-      <div className="space-y-2">
+    {!isAvailable ? <p className="mt-2 text-xs">Go online and set Available to view requests.</p> : requests.length === 0 ? <p className="mt-2 text-xs">No fare offers available right now.</p> : requests.map(r => <div key={r.id} className="mt-5 rounded-[24px] bg-[#e9eef6] p-4 text-xs shadow-[8px_8px_18px_#c5cedb,-8px_-8px_18px_#ffffff] dark:bg-[#28384d] dark:shadow-[7px_7px_16px_#172334,-7px_-7px_16px_#354a64]">
+      <div className="mb-4 flex items-center gap-3">
+  <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#e9eef6] p-1 shadow-[5px_5px_10px_#c5cedb,-5px_-5px_10px_#ffffff] dark:bg-[#28384d] dark:shadow-[5px_5px_10px_#172334,-5px_-5px_10px_#354a64]">
+    <span className="absolute text-lg font-extrabold text-[#64748b] dark:text-slate-200">
+      {(r.passenger_name || "RouteX Passenger").trim().split(/\s+/).slice(0,2).map(n => n.charAt(0)).join("").toUpperCase()}
+    </span>
+    {r.passenger_profile_image && (
+      <img
+        src={r.passenger_profile_image}
+        alt={r.passenger_name || "Passenger"}
+        className="relative h-full w-full rounded-full object-cover"
+        onError={e => { e.currentTarget.style.display = "none"; }}
+      />
+    )}
+  </div>
+  <div className="min-w-0 flex-1">
+    <p className="text-[15px] font-extrabold leading-tight text-[#203149] dark:text-white">
+      {r.passenger_name || "RouteX Passenger"}
+    </p>
+    <p className="mt-1 text-[11px] font-medium text-[#64748b] dark:text-slate-300">
+      RouteX passenger
+    </p>
+  </div>
+</div>
+
+<div className="mb-4 flex items-center justify-between gap-3 rounded-[18px] bg-[#e9eef6] px-3 py-3 shadow-[5px_5px_11px_#c5cedb,-5px_-5px_11px_#ffffff] dark:bg-[#28384d] dark:shadow-[5px_5px_11px_#172334,-5px_-5px_11px_#354a64]">
+  <div className="min-w-0">
+    <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#d95738] dark:text-[#ff9878]">
+      {r.scheduled_pickup_at ? "Scheduled ride" : "Ride now"}
+    </p>
+    {r.scheduled_pickup_at ? (
+      <p className="mt-1 text-xs font-bold leading-relaxed">
+        {new Date(r.scheduled_pickup_at).toLocaleString("en-ZA", {
+          timeZone: "Africa/Johannesburg",
+          weekday: "short",
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false
+        })}
+      </p>
+    ) : (
+      <p className="mt-1 font-semibold">Immediate pickup</p>
+    )}
+  </div>
+  <div className="shrink-0 text-right">
+    <p className="text-[9px] font-bold uppercase tracking-wider opacity-70">
+      Passenger offer
+    </p>
+    <p className="text-[25px] font-extrabold tabular-nums text-[#e95432] dark:text-[#ff9878]">
+      R{Number(r.passenger_offer).toFixed(2)}
+    </p>
+  </div>
+</div>
+
+<div className="space-y-3">
   <div>
-    <p className="text-[9px] font-bold uppercase tracking-wider opacity-60">Pickup</p>
+    <p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider opacity-70"><span className="h-2.5 w-2.5 rounded-full bg-[#16a34a]" />Pickup</p>
     <p className="font-semibold">{r.pickup_address}</p>
-    {r.scheduled_pickup_at && <p className="font-bold">Scheduled: {new Date(r.scheduled_pickup_at).toLocaleString("en-ZA", {timeZone:"Africa/Johannesburg"})}</p>}
+
   </div>
 
   {Array.isArray(r.intermediate_stops) &&
@@ -1183,7 +1240,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
       ))}
 
   <div>
-    <p className="text-[9px] font-bold uppercase tracking-wider opacity-60">Destination</p>
+    <p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider opacity-70"><span className="h-2.5 w-2.5 rounded-full bg-[#ff6846]" />Destination</p>
     <p className="font-semibold">{r.dropoff_address}</p>
   </div>
 </div>
@@ -1194,10 +1251,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
           : "Not available"}
       </p>
 
-      <div className="mt-2 rounded-[15px] bg-[#e9eef6] px-3 py-2 text-center shadow-[inset_3px_3px_7px_#cbd3df,inset_-3px_-3px_7px_#ffffff] dark:bg-[#28384d] dark:shadow-[inset_3px_3px_7px_#182638,inset_-3px_-3px_7px_#354a64]">
-        <p className="text-[9px] font-bold uppercase tracking-[0.13em] text-[#59677d] dark:text-white/70">Passenger's offer</p>
-        <p className="mt-0.5 text-[24px] font-extrabold tabular-nums leading-tight text-[#e95432]">R{Number(r.passenger_offer).toFixed(2)}</p>
-      </div>
+
       {r.my_status === "active" ? <p className="mt-3 rounded-xl bg-white/60 p-3 font-semibold dark:bg-[#34465e]">Your {r.my_response === "counter" ? "counteroffer" : "accepted fare"}: R{Number(r.my_fare).toFixed(2)} · Awaiting passenger decision</p> : r.my_status === "passenger_rejected"
   ? <div role="alert" className="mt-3 flex items-start gap-3 rounded-[16px] border-l-[4px] border-[#e95432] bg-[#e9edf5] px-4 py-3 shadow-[6px_6px_12px_#bfc9d8,-5px_-5px_12px_#ffffff] dark:bg-[#29364b] dark:shadow-[5px_5px_10px_#151d2c]">
 
@@ -1222,7 +1276,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
 
 </div>
   : r.my_status === "rejected" ? <p className="mt-3 text-xs opacity-70">You declined this offer. Waiting for any revised fare.</p> : null}
-      {!r.my_status || r.my_status === "superseded" || r.my_status === "passenger_rejected" ? <><div className="mt-2 flex flex-wrap items-center gap-2">
+      {!r.my_status || r.my_status === "superseded" || r.my_status === "passenger_rejected" ? <><div className="mt-4 grid grid-cols-[2fr_1fr] gap-3">
         <button
   disabled={busy === r.id}
   onClick={() => respond(r.id, "accept", Number(r.passenger_offer))}
@@ -1240,22 +1294,22 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
     disabled:opacity-50
     dark:bg-[#15803d]
     dark:text-white
-    dark:shadow-none
+    dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]
     dark:hover:bg-[#166534]
   "
 >
-  Accept offer
+  Accept R{Number(r.passenger_offer).toFixed(0)}
 </button>
-        <button disabled={busy === r.id} onClick={() => respond(r.id, "decline", Number(r.passenger_offer))} className="rounded-xl bg-[#e9eef6] px-3 py-2 font-semibold text-[#59677d] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] transition active:shadow-inner disabled:opacity-50 dark:bg-[#34465e] dark:text-white dark:shadow-none">Decline</button>
+        <button disabled={busy === r.id} onClick={() => respond(r.id, "decline", Number(r.passenger_offer))} className="rounded-xl bg-[#e9eef6] px-3 py-2 font-semibold text-[#59677d] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] transition active:shadow-inner disabled:opacity-50 dark:bg-[#34465e] dark:text-white dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]">Decline</button>
       </div>
       <p className="mb-1 mt-3 text-[10px] font-bold uppercase tracking-[0.12em] text-[#59677d] dark:text-white/70">Your counteroffer</p>
       <div className="grid w-full grid-cols-[42px_minmax(0,1fr)_42px] gap-2">
-        <button type="button" aria-label="Decrease counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) <= minimumOffer(r.ride_category)} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.max(minimumOffer(r.ride_category), (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) - OFFER_STEP) }))} className="h-10 rounded-[13px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-none">−</button>
-        <div className="flex h-10 items-center justify-center rounded-[13px] bg-[#263750] text-xl font-semibold tabular-nums text-white shadow-[inset_3px_3px_7px_#17263d,inset_-2px_-2px_6px_#3c506d]">R{(counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))).toFixed(2)}</div>
-        <button type="button" aria-label="Increase counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) >= MAX_OFFER} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.min(MAX_OFFER, (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) + OFFER_STEP) }))} className="h-10 rounded-[13px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-none">+</button>
+        <button type="button" aria-label="Decrease counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) <= minimumOffer(r.ride_category)} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.max(minimumOffer(r.ride_category), (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) - OFFER_STEP) }))} className="h-11 rounded-[14px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]">−</button>
+        <div className="flex h-11 items-center justify-center rounded-[14px] bg-[#e9eef6] text-xl font-extrabold tabular-nums text-[#203149] shadow-[5px_5px_10px_#c5cedb,-5px_-5px_10px_#ffffff] dark:bg-[#28384d] dark:text-white dark:shadow-[5px_5px_10px_#172334,-5px_-5px_10px_#354a64]">R{(counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))).toFixed(2)}</div>
+        <button type="button" aria-label="Increase counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) >= MAX_OFFER} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.min(MAX_OFFER, (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) + OFFER_STEP) }))} className="h-11 rounded-[14px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]">+</button>
       </div>
       <div className="mt-2">
-        <button disabled={busy === r.id} onClick={() => respond(r.id, "counter", counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category)))} className="w-full rounded-[14px] bg-[#ff6846] px-3 py-2.5 font-semibold text-white shadow-[4px_5px_12px_rgba(255,104,70,.24)] transition active:scale-[.99] disabled:opacity-50">Send counteroffer</button>
+        <button disabled={busy === r.id} onClick={() => respond(r.id, "counter", counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category)))} className="w-full rounded-[14px] bg-[#ff6846] px-3 py-2.5 font-semibold text-white shadow-[5px_5px_11px_#c5cedb,-5px_-5px_11px_#ffffff] dark:shadow-[5px_5px_11px_#172334,-5px_-5px_11px_#354a64] transition active:scale-[.99] disabled:opacity-50">Send counteroffer</button>
       </div></> : null}
     </div>)}
     {error && <p role="alert" className="mt-2 text-xs text-red-500">{error}</p>}
