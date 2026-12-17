@@ -9562,21 +9562,9 @@ async function negotiatedPassengerConflict(client, passengerId, pickupAt) {
   return result.rowCount > 0;
 }
 function routexScheduledMatchingOpens(pickupAt) {
-  const now = new Date();
-
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Africa/Johannesburg",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  });
-
-  const sameDay =
-    formatter.format(pickupAt) === formatter.format(now);
-
-  return sameDay
-    ? now
-    : new Date(pickupAt.getTime() - 90 * 60 * 1000);
+  // Allow drivers to secure scheduled rides immediately,
+  // regardless of the scheduled pickup date.
+  return new Date();
 }
 function negotiatedWindowOpen(request) {
   return request.ride_type !== 'scheduled' || ((
