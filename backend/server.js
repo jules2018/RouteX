@@ -10904,14 +10904,41 @@ app.post('/regional-fare-requests/:id/cancel', fareOffersEnabled, authenticateFa
       return res.status(409).json({ error: 'This fare request can no longer be cancelled.' });
     }
     const updated = await client.query(`
-      UPDATE routex_fare_requests SET status = 'cancelled', updated_at = NOW()
+      UPDATE routex_fare_requests
+      SET status = 'cancelled',
+          cancellation_reason = $3,
+          cancelled_at = NOW(),
+          updated_at = NOW()
       WHERE id = $1 AND passenger_id = $2 AND status = 'open' AND booking_id IS NULL
-      RETURNING id, status
-    `, [requestId, req.farePassengerId]);
+      RETURNING id, status, cancellation_reason, cancelled_at
+    `, [
+      requestId,
+      req.farePassengerId,
+      String(req.body?.reason || '').trim().slice(0, 500)
+        || 'No reason provided.'
+    ]);
     if (!updated.rowCount) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Fare request state changed. Refresh and try again.' });
     }
+    await client.query(`
+      INSERT INTO public.notifications
+        (recipient_type, recipient_id, title, message)
+      SELECT DISTINCT
+        'driver',
+        o.driver_id,
+        'Ride Cancelled',
+        'Fare request #' || $1::text ||
+        ' was cancelled by the passenger. Reason: ' || $2::text
+      FROM public.routex_driver_offers o
+      WHERE o.request_id = $1
+        AND o.response IN ('accept', 'counter')
+        AND o.status = 'active'
+    `, [
+      requestId,
+      updated.rows[0].cancellation_reason
+    ]);
+
     await client.query('COMMIT');
     return res.json({ ...updated.rows[0], message: 'Fare request cancelled.' });
   } catch (error) {

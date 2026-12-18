@@ -1369,7 +1369,23 @@ export default function PassengerPortalPage() {
                         <div className="ml-[7px] my-2 h-7 border-l border-dashed border-[#cbd4e0]" />
                         <div className="flex gap-4"><span className="mt-1 text-[#ff6846]">◎</span><div className="min-w-0"><p className="text-[11px] uppercase tracking-[.06em] text-[#748198] dark:text-[#b1bccb]">Destination</p><p className="mt-1 break-words text-[15px] font-medium">{compactDeliveryAddress(delivery.dropoff_address)}</p></div></div>
                       </div>
-                      {status !== "delivered" && (
+                      {status === "pending" && !delivery.driver_id && (
+  <button
+    type="button"
+    disabled={resettingPinId !== null}
+    onClick={() => cancelDelivery(Number(delivery.id))}
+    className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-[#dfb6c8] bg-[#f5dfe7] px-4 py-2 text-[13px] font-semibold text-[#953b59] dark:border-[#704657] dark:bg-[#49303d] dark:text-[#f3bfd2] disabled:opacity-50"
+  >
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <circle cx="12" cy="12" r="9" />
+      <path d="m9 9 6 6m0-6-6 6" />
+    </svg>
+    {resettingPinId === Number(delivery.id)
+      ? "Please wait..."
+      : "Cancel delivery"}
+  </button>
+)}
+{status !== "delivered" && (
                         <div className="mt-4 rounded-[22px] bg-white p-5 shadow-[inset_4px_4px_11px_rgba(32,48,70,.08),inset_-4px_-4px_11px_#fff] dark:bg-[#252b35] dark:shadow-[inset_4px_4px_11px_#191e26,inset_-4px_-4px_11px_#303744]">
                           <p className="text-[15px] font-semibold">Delivery handover PIN</p>
                           {pin ? <><p className="mt-3 text-[24px] font-semibold tracking-[.25em] text-[#ff6846]">{pin}</p><p className="mt-2 text-xs text-[#748198] dark:text-[#bbc3cf]">Share this PIN only with the recipient. The driver needs it to complete delivery.</p></> : <p className="mt-2 text-[13px] leading-relaxed text-[#748198] dark:text-[#bbc3cf]">Your original PIN was shown when you booked. Request a replacement if you no longer have it.</p>}
