@@ -9310,6 +9310,44 @@ app.get("/passenger/package-deliveries", authenticatePackagePassenger, async (re
 
 // Passenger-only PIN replacement. The old PIN becomes invalid atomically.
 // The plaintext PIN is returned once and never written to logs or driver responses.
+app.post("/passenger/package-deliveries/:id/cancel", authenticatePackagePassenger, async (req, res) => {
+  const deliveryId = Number(req.params.id);
+
+  if (!Number.isSafeInteger(deliveryId) || deliveryId <= 0) {
+    return res.status(400).json({ error: "Invalid delivery reference." });
+  }
+
+  try {
+    const result = await pool.query(`
+      UPDATE public.package_deliveries
+      SET status = 'cancelled'
+      WHERE id = $1
+        AND passenger_id = $2
+        AND status = 'pending'
+        AND driver_id IS NULL
+        AND accepted_at IS NULL
+      RETURNING id, status
+    `, [deliveryId, req.authenticatedPassengerId]);
+
+    if (result.rowCount !== 1) {
+      return res.status(409).json({
+        error: "This delivery is no longer available for cancellation."
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Delivery cancelled successfully.",
+      delivery: result.rows[0]
+    });
+  } catch (error) {
+    console.error("PACKAGE DELIVERY CANCEL ERROR:", error);
+    return res.status(500).json({
+      error: "Unable to cancel delivery."
+    });
+  }
+});
+
 app.post("/passenger/package-deliveries/:id/reset-pin", authenticatePackagePassenger, async (req, res) => {
   const deliveryId = Number(req.params.id);
   if (!Number.isSafeInteger(deliveryId) || deliveryId <= 0) {
