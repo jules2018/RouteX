@@ -411,6 +411,54 @@ export default function PassengerPortalPage() {
   };
 
   // Requires the matching authenticated backend route before activation.
+  const cancelDelivery = async (deliveryId: number) => {
+    if (!passenger?.token || resettingPinId !== null) return;
+
+    if (!await showConfirm("Are you sure you want to cancel this delivery?")) return;
+
+    setResettingPinId(deliveryId);
+    setPackageError("");
+
+    try {
+      const response = await fetch(
+        `${API_URL}/passenger/package-deliveries/${deliveryId}/cancel`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${passenger.token}`
+          }
+        }
+      );
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(data.error || "Unable to cancel delivery.");
+      }
+
+      setPackageDeliveries((current) =>
+        current.map((delivery) =>
+          Number(delivery.id) === deliveryId
+            ? { ...delivery, status: "cancelled" }
+            : delivery
+        )
+      );
+
+      setPackagePins((current) => {
+        const updated = { ...current };
+        delete updated[deliveryId];
+        return updated;
+      });
+
+      await loadPackageDeliveries(passenger);
+    } catch (error: any) {
+      await loadPackageDeliveries(passenger);
+      setPackageError(error?.message || "Unable to cancel delivery.");
+    } finally {
+      setResettingPinId(null);
+    }
+  };
+
   const resetDeliveryPin = async (deliveryId: number) => {
     if (!passenger?.token || resettingPinId !== null) return;
     if (!await showConfirm("Generate a new handover PIN? The previous PIN will stop working.")) return;
