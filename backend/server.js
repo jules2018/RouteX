@@ -6216,6 +6216,61 @@ app.patch("/driver/cancellation-notifications/:id/read", authenticateDriver, asy
   }
 });
 
+app.get("/passenger/cancellation-notifications", authenticatePackagePassenger, async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT id, title, message, created_at
+      FROM public.notifications
+      WHERE recipient_type = 'passenger'
+        AND recipient_id = $1
+        AND title = 'Ride Cancelled'
+        AND COALESCE(is_read, false) = false
+      ORDER BY id ASC
+      LIMIT 20
+    `, [req.authenticatedPassengerId]);
+
+    return res.json(result.rows);
+  } catch (error) {
+    return res.status(500).json({
+      error: "Unable to load notifications."
+    });
+  }
+});
+
+app.patch("/passenger/cancellation-notifications/:id/read", authenticatePackagePassenger, async (req, res) => {
+  const id = Number(req.params.id);
+
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return res.status(400).json({
+      error: "Invalid notification."
+    });
+  }
+
+  try {
+    const result = await pool.query(`
+      UPDATE public.notifications
+      SET is_read = true
+      WHERE id = $1
+        AND recipient_type = 'passenger'
+        AND recipient_id = $2
+        AND title = 'Ride Cancelled'
+      RETURNING id
+    `, [id, req.authenticatedPassengerId]);
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        error: "Notification not found."
+      });
+    }
+
+    return res.json({ success: true });
+  } catch (error) {
+    return res.status(500).json({
+      error: "Unable to update notification."
+    });
+  }
+});
+
 async function cancelAcceptedRouteXRide(req, res, actor) {
   const bookingId = Number(req.params.id);
   const actorId = Number(actor === "passenger"
@@ -6395,8 +6450,8 @@ async function cancelAcceptedRouteXRide(req, res, actor) {
     const message = actor === "passenger"
       ? `Passenger cancelled booking BK-${String(bookingId).padStart(4, "0")}.\n\nCancellation reason: ${reason}`
       : requeue
-        ? `Your driver cancelled booking BK-${bookingId}. RouteX is looking for another driver.`
-        : `Your driver cancelled booking BK-${bookingId}. Please contact RouteX if you need assistance.`;
+        ? `Your driver cancelled booking BK-${bookingId}. RouteX is looking for another driver.\n\nCancellation reason: ${reason}`
+        : `Your driver cancelled booking BK-${bookingId}. Please contact RouteX if you need assistance.\n\nCancellation reason: ${reason}`;
 
     await client.query(`
       INSERT INTO public.notifications
