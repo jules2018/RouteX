@@ -10983,7 +10983,7 @@ app.post('/regional-fare-requests/:id/cancel', fareOffersEnabled, authenticateFa
         'driver',
         o.driver_id,
         'Ride Cancelled',
-        'Fare request #' || $1::text ||
+        'Fare request #' || $1::bigint::text ||
         ' was cancelled by the passenger. Reason: ' || $2::text
       FROM public.routex_driver_offers o
       WHERE o.request_id = $1
