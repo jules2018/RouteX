@@ -133,6 +133,28 @@ export default function PassengerPortalPage() {
   const [pinError, setPinError] = useState<Record<string, string>>({});
   const [trackingDeliveryId, setTrackingDeliveryId] = useState<number | null>(null);
   const [trips, setTrips] = useState<any[]>([]);
+
+  const [ratingPopupTrip, setRatingPopupTrip] = useState<any>(null);
+
+  useEffect(() => {
+    if (!trips.length) return;
+
+    const latest = trips
+      .filter((trip) =>
+        String(trip.trip_status || "").toLowerCase() === "completed"
+      )
+      .sort((a, b) => Number(b.id) - Number(a.id))[0];
+
+    if (!latest || latest.has_reviewed || !latest.driver_name) return;
+
+    const key = `routex-rating-prompt-${latest.id}`;
+
+    if (localStorage.getItem(key)) return;
+
+    localStorage.setItem(key, "shown");
+    setRatingPopupTrip(latest);
+  }, [trips]);
+
   const [comingBusyId, setComingBusyId] = useState<number | null>(null);
 
   const [onlineDrivers, setOnlineDrivers] = useState(0);
@@ -2376,7 +2398,145 @@ export default function PassengerPortalPage() {
         </footer>
         </div>
       </div>
-    </main>
+
+      {ratingPopupTrip &&
+        !reviewedTrips[ratingPopupTrip.id] &&
+        !trips.some((trip) =>
+          trip.id === ratingPopupTrip.id && trip.has_reviewed
+        ) && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-5 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Rate your driver"
+            className="relative max-h-[90dvh] w-full max-w-[360px] overflow-y-auto rounded-[28px] bg-[#e7e9ee] p-6 text-[#17191f] shadow-2xl dark:bg-[#252b35] dark:text-white"
+          >
+            <button
+              type="button"
+              aria-label="Close rating popup"
+              onClick={() => setRatingPopupTrip(null)}
+              disabled={submittingReview === ratingPopupTrip.id}
+              className="absolute right-4 top-3 text-2xl text-[#92959b]"
+            >
+              &times;
+            </button>
+
+            <div className="text-center">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-green-500/15 text-2xl text-green-600">
+                &#10003;
+              </div>
+
+              <h2 className="text-xl font-bold">
+                You've arrived!
+              </h2>
+
+              <p className="mt-1 text-xs opacity-60">
+                Thank you for riding with RouteX.
+              </p>
+
+              <div className="relative mx-auto mt-5 flex h-20 w-20 items-center justify-center overflow-hidden rounded-full bg-[#40516a] text-2xl font-bold text-white shadow-lg">
+                {String(ratingPopupTrip.driver_name || "D")
+                  .charAt(0).toUpperCase()}
+
+                {ratingPopupTrip.driver_profile_image && (
+                  <img
+                    src={getProfileImageUrl(
+                      ratingPopupTrip.driver_profile_image
+                    )}
+                    alt="Your driver"
+                    className="absolute inset-0 h-full w-full rounded-full object-cover"
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
+                )}
+              </div>
+
+              <p className="mt-3 text-sm font-bold">
+                {ratingPopupTrip.driver_name || "Your driver"}
+              </p>
+
+              <h3 className="mt-5 text-base font-semibold">
+                How was your ride?
+              </h3>
+
+              <p className="mt-1 text-xs opacity-60">
+                Tap a star to rate your driver
+              </p>
+            </div>
+
+            <div className="mt-4 flex justify-center gap-2">
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  aria-label={`${star} stars`}
+                  aria-pressed={
+                    reviewRatings[ratingPopupTrip.id] === star
+                  }
+                  disabled={submittingReview === ratingPopupTrip.id}
+                  onClick={() =>
+                    setReviewRatings((prev) => ({
+                      ...prev,
+                      [ratingPopupTrip.id]: star,
+                    }))
+                  }
+                  className={`text-[36px] leading-none transition-colors ${
+                    (reviewRatings[ratingPopupTrip.id] || 0) >= star
+                      ? "text-[#ff6846]"
+                      : "text-[#aeb1bd]"
+                  }`}
+                >
+                  &#9733;
+                </button>
+              ))}
+            </div>
+
+            <p className="mt-3 h-5 text-center text-xs font-semibold text-[#ff6846]">
+              {["", "Very poor", "Poor", "Okay", "Good", "Excellent"][
+                reviewRatings[ratingPopupTrip.id] || 0
+              ]}
+            </p>
+
+            <textarea
+              value={reviewTexts[ratingPopupTrip.id] || ""}
+              onChange={(e) =>
+                setReviewTexts((prev) => ({
+                  ...prev,
+                  [ratingPopupTrip.id]: e.target.value,
+                }))
+              }
+              placeholder="Leave a comment (optional)"
+              rows={3}
+              className="mt-3 w-full resize-none rounded-[16px] bg-[#e7e9ee] p-3 text-sm outline-none shadow-[inset_3px_3px_7px_#c7c9ce,inset_-3px_-3px_7px_#ffffff] dark:bg-[#17191e] dark:shadow-[inset_3px_3px_7px_rgba(0,0,0,0.5)]"
+            />
+
+            <button
+              type="button"
+              disabled={
+                submittingReview === ratingPopupTrip.id ||
+                !reviewRatings[ratingPopupTrip.id]
+              }
+              onClick={() => submitDriverReview(ratingPopupTrip)}
+              className="mt-4 w-full rounded-[16px] bg-[#ff6846] py-3.5 text-sm font-bold text-white shadow-lg disabled:opacity-40"
+            >
+              {submittingReview === ratingPopupTrip.id
+                ? "Submitting..."
+                : "Submit rating"}
+            </button>
+
+            <button
+              type="button"
+              disabled={submittingReview === ratingPopupTrip.id}
+              onClick={() => setRatingPopupTrip(null)}
+              className="mt-3 w-full py-2 text-xs font-medium opacity-60"
+            >
+              Maybe later
+            </button>
+          </div>
+        </div>
+      )}
+</main>
   );
 }
 
