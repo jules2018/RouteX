@@ -1218,6 +1218,222 @@ function routeXDistanceKm(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function calculateRouteXPickupAllowance(durationMinutes) {
+  if (
+    durationMinutes == null ||
+    !Number.isFinite(Number(durationMinutes)) ||
+    Number(durationMinutes) < 0
+  ) {
+    return null;
+  }
+
+  const minutes = Number(durationMinutes);
+
+  if (minutes <= 5) return 0;
+  if (minutes <= 10) return 10;
+  if (minutes <= 15) return 20;
+  if (minutes <= 20) return 30;
+
+  return 40;
+}
+
+function routeXPickupAllowanceEnabled() {
+  return process.env.ROUTEX_PICKUP_ALLOWANCE_ENABLED === "true";
+}
+
+function routeXPickupAllowanceEligible(quote) {
+  if (!routeXPickupAllowanceEnabled()) return false;
+  if (!quote || quote.ride_type !== "now") return false;
+
+  const fare = quote.fare;
+
+  if (!fare || fare.pricing_method !== "distance") return false;
+
+  if (fare.out_of_town_fee == null) return false;
+  if (Number(fare.out_of_town_fee) !== 0) return false;
+
+  if (Number(fare.pickup_surcharge || 0) !== 0) return false;
+
+  return true;
+}
+
+function validateRouteXPickupAllowanceMax(value) {
+  if (value === undefined || value === null) return 0;
+
+  if (typeof value !== "number") return null;
+
+  return [0, 10, 20, 30, 40].includes(value)
+    ? value
+    : null;
+}
+
+const routeXDriverRouteCache = new Map();
+const routeXDriverRoutePending = new Map();
+let routeXDriverRouteNextStart = 0;
+async function routeXCachedRoadRoute(points, ttl = 30000) {
+  if (points.some(p => !p || p.lat == null || p.lng == null || p.lat === "" || p.lng === "" || !Number.isFinite(Number(p.lat)) || !Number.isFinite(Number(p.lng)) || Math.abs(Number(p.lat)) > 90 || Math.abs(Number(p.lng)) > 180)) return null;
+  const coordinates = points.map(p => `${Number(p.lng).toFixed(5)},${Number(p.lat).toFixed(5)}`).join(";");
+  const cached = routeXDriverRouteCache.get(coordinates);
+  if (cached && Date.now() < cached.expires) return cached.value;
+  if (routeXDriverRoutePending.has(coordinates)) return routeXDriverRoutePending.get(coordinates);
+  // Bound queue and pace calls to the public routing service.
+  if (routeXDriverRoutePending.size >= 8) return null;
+  const job = (async () => {
+    let value = null;
+    try {
+      const start = Math.max(Date.now(), routeXDriverRouteNextStart);
+      routeXDriverRouteNextStart = start + 1100;
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, start - Date.now())));
+      const response = await fetch(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=false&steps=false`, {signal: AbortSignal.timeout(5000)});
+      if (response.ok) {
+        const data = await response.json();
+        const r = data.routes?.[0];
+        if (data.code === "Ok" && r && Number.isFinite(r.distance) && Number.isFinite(r.duration) && r.distance >= 0 && r.duration >= 0) value = {distance:r.distance,duration:r.duration};
+      }
+    } catch (_) { /* unavailable, retry after short negative cache */ }
+    if (routeXDriverRouteCache.size >= 2000) routeXDriverRouteCache.delete(routeXDriverRouteCache.keys().next().value);
+    routeXDriverRouteCache.set(coordinates, {value, expires: Date.now() + (value ? ttl : 10000)});
+    return value;
+  })();
+  routeXDriverRoutePending.set(coordinates, job);
+  try { return await job; } finally { routeXDriverRoutePending.delete(coordinates); }
+}
+async function routeXDriverDistanceFields(driver, request) {
+  const pickup = {lat:request.pickup_lat,lng:request.pickup_lng};
+  const dropoff = {lat:request.dropoff_lat ?? request.destination_lat,lng:request.dropoff_lng ?? request.destination_lng};
+  const stops = Array.isArray(request.intermediate_stops) ? [...request.intermediate_stops].sort((a,b)=>a.stop_order-b.stop_order) : [];
+  const [estimate, journey] = await Promise.all([
+    getRouteXDriverPickupEstimate(driver,pickup.lat,pickup.lng),
+    routeXCachedRoadRoute([pickup,...stops,dropoff],300000)
+  ]);
+  const cap = Number(request.pickup_allowance_max || 0);
+  const eligible = routeXPickupAllowanceEnabled() && request.ride_type === "now" && cap > 0;
+  const extra = eligible ? estimate?.pickup_allowance ?? null : 0;
+  return {...request,
+    distance_km:journey ? Number((journey.distance/1000).toFixed(1)) : null,
+    pickup_distance_km:estimate?.pickup_distance_km ?? null,
+    pickup_duration_min:estimate?.pickup_eta_minutes ?? null,
+    trip_duration_min:journey ? Math.ceil(journey.duration/60) : null,
+    total_distance_km:estimate && journey ? Number((estimate.pickup_distance_km+journey.distance/1000).toFixed(1)) : null,
+    total_duration_min:estimate && journey ? estimate.pickup_eta_minutes+Math.ceil(journey.duration/60) : null,
+    estimated_pickup_allowance:extra,
+    pickup_allowance_within_cap:extra !== null && extra <= cap
+  };
+}
+async function routeXEnrichDriverBookings(driverId, rows) {
+  const result = await pool.query("SELECT current_lat,current_lng,location_updated_at FROM drivers WHERE id=$1",[driverId]);
+  return Promise.all(rows.map(row=>routeXDriverDistanceFields(result.rows[0],row)));
+}
+
+async function getRouteXDriverPickupEstimate(
+  driver,
+  pickupLat,
+  pickupLng
+) {
+  if (!driver || !driver.location_updated_at) return null;
+
+  const updatedAt = new Date(
+    driver.location_updated_at
+  ).getTime();
+
+  const age = Date.now() - updatedAt;
+
+  if (
+    !Number.isFinite(age) ||
+    age < 0 ||
+    age > 120000
+  ) return null;
+
+  const rawCoordinates = [
+    driver.current_lat,
+    driver.current_lng,
+    pickupLat,
+    pickupLng
+  ];
+
+  if (rawCoordinates.some(
+    value => value == null || value === ""
+  )) return null;
+
+  const [dLat, dLng, pLat, pLng] =
+    rawCoordinates.map(Number);
+
+  if (
+    ![dLat, dLng, pLat, pLng].every(Number.isFinite) ||
+    Math.abs(dLat) > 90 ||
+    Math.abs(pLat) > 90 ||
+    Math.abs(dLng) > 180 ||
+    Math.abs(pLng) > 180
+  ) return null;
+
+  try {
+    const route = await routeXCachedRoadRoute([{lat:dLat,lng:dLng},{lat:pLat,lng:pLng}],15000);
+    if (!route) return null;
+    if (Date.now() - updatedAt > 120000) return null;
+
+    const durationMinutes = route.duration / 60;
+
+    const allowance =
+      calculateRouteXPickupAllowance(durationMinutes);
+
+    if (allowance === null) return null;
+
+    return {
+      pickup_distance_km:
+        Number((route.distance / 1000).toFixed(2)),
+      pickup_eta_minutes:
+        Math.ceil(durationMinutes),
+      pickup_allowance: allowance
+    };
+
+  } catch (error) {
+    console.warn(
+      "RouteX pickup estimate unavailable:",
+      error.message
+    );
+
+    return null;
+  }
+}
+
+function calculateRouteXMinimumOffer(fare, rideCategory) {
+  const categoryMinimum = minimumRouteXOffer(rideCategory);
+
+  if (!fare || fare.out_of_town_fee == null) {
+    return categoryMinimum;
+  }
+
+  const outOfTownFee = Number(fare.out_of_town_fee);
+  const suggestedFare = Number(fare.fare);
+
+  if (
+    !Number.isFinite(outOfTownFee) ||
+    outOfTownFee <= 0 ||
+    !Number.isFinite(suggestedFare) ||
+    suggestedFare <= 0
+  ) {
+    return categoryMinimum;
+  }
+
+  const protectedMinimum =
+    Math.floor((suggestedFare * 90) / 500) * 5;
+
+  return Math.max(categoryMinimum, protectedMinimum);
+}
+
+function getRouteXStoredMinimumOffer(request) {
+  const categoryMinimum =
+    minimumRouteXOffer(request.ride_category);
+
+  const storedMinimum =
+    Number(request.minimum_offer_fare || 0);
+
+  return Math.max(
+    categoryMinimum,
+    Number.isFinite(storedMinimum) ? storedMinimum : 0
+  );
+}
+
 function routeXDistanceFare(distanceKm, passengerPricing = false) {
   // Upington road-distance base fares; surcharges are calculated separately.
   if (!Number.isFinite(distanceKm) || distanceKm < 0) {
@@ -1239,7 +1455,7 @@ function routeXDistanceFare(distanceKm, passengerPricing = false) {
     return Math.ceil((170 + (distanceKm - 25) * 2) / 5) * 5;
   }
 
-  return Math.ceil((114 + (distanceKm - 10) * 2) / 5) * 5;
+  return Math.ceil((160 + (distanceKm - 25) * 2) / 5) * 5;
 }
 // RouteX night fare pricing (South African time)
 function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false, progressiveRidePricing = false) {
@@ -1392,26 +1608,42 @@ async function calculateRouteXFare({
               ROUTEX_UPINGTON_CENTRE_LAT,
               ROUTEX_UPINGTON_CENTRE_LNG,
             );
-            const outOfTownFee =
-              pickupDistanceFromUpington > 20 ||
-              dropoffDistanceFromUpington > 20 ||
-              stops.some(stop =>
+            const furthestDistanceFromUpington = Math.max(
+              pickupDistanceFromUpington,
+              dropoffDistanceFromUpington,
+              ...stops.map(stop =>
                 routeXDistanceKm(
                   stop.lat,
                   stop.lng,
                   ROUTEX_UPINGTON_CENTRE_LAT,
                   ROUTEX_UPINGTON_CENTRE_LNG
-                ) > 20
+                )
               )
-                ? 50
-                : 0;
-            // Only long out-of-town routes get an additional distance allowance.
-            // All local Upington fares and shorter out-of-town fares remain unchanged.
-            // At 26.3 km: standard R150 + R50 allowance = R200 trip fare.
+            );
+
+            // Progressive return travel allowance.
+            let returnAllowanceRate = 0;
+
+            if (furthestDistanceFromUpington > 30) {
+              returnAllowanceRate = 1.50;
+            } else if (furthestDistanceFromUpington > 20) {
+              returnAllowanceRate = 1.25;
+            } else if (furthestDistanceFromUpington > 12) {
+              returnAllowanceRate = 1.00;
+            }
+
+            const outOfTownFee =
+              Math.ceil(
+                (standardBaseFare * returnAllowanceRate) / 5
+              ) * 5;
+
+            // Additional road-distance allowance.
             const longOutOfTownAllowance =
-              outOfTownFee > 0 && distanceKm > 20
+              furthestDistanceFromUpington > 20 &&
+              distanceKm > 20
                 ? Math.ceil((8 * (distanceKm - 20)) / 5) * 5
                 : 0;
+
             const baseFare = standardBaseFare + longOutOfTownAllowance;
             let journeyFare = applyLouisvaleMinimumFare({
               pricing_method: "distance",
@@ -2139,7 +2371,29 @@ app.post("/bookings", authenticateRouteXMultiStopBooking, authenticateLoyaltyBoo
       });
     }
 
-    let discountAmount = 0;
+    const approvedPickupAllowance =
+      validateRouteXPickupAllowanceMax(
+        req.body.pickup_allowance_max
+      );
+
+    const signedPickupAllowanceMax =
+      Number(quotePayload.pickup_allowance_max || 0);
+
+    if (
+      approvedPickupAllowance === null ||
+      approvedPickupAllowance > signedPickupAllowanceMax ||
+      (
+        approvedPickupAllowance > 0 &&
+        !routeXPickupAllowanceEligible(quotePayload)
+      )
+    ) {
+      return res.status(409).json({
+        code: "invalid_pickup_allowance",
+        error: "Please review and approve the updated maximum fare."
+      });
+    }
+
+let discountAmount = 0;
     let giveawayRewardId = null;
     let giveawayDiscount = 0;
 
@@ -2550,11 +2804,13 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
         scheduled_pickup_at,
         matching_opens_at,
         passenger_count,
-        ride_category
+        ride_category,
+        pickup_allowance_max,
+        fare_before_pickup_allowance
       )
       VALUES (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
-        $15,$16,$17,$18,$19,$20
+        $15,$16,$17,$18,$19,$20,$21,$22
       )
       RETURNING *
     `,
@@ -2579,6 +2835,8 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
           isScheduledRide ? matchingOpensAt : null,
           bookingCapacity.passenger_count,
           bookingCapacity.ride_category,
+          approvedPickupAllowance,
+          baseFare,
         ],
       );
 
@@ -3222,7 +3480,7 @@ COALESCE(
         ORDER BY tb.scheduled_pickup_at ASC
       `, [req.authenticatedDriverId]);
 
-    res.json(result.rows);
+    res.json(await routeXEnrichDriverBookings(req.authenticatedDriverId, result.rows));
   } catch (error) {
     console.error("SCHEDULED RIDES ERROR:", error);
     res.status(500).json({
@@ -5859,6 +6117,8 @@ COALESCE(
       tb.passenger_id,
       tb.trip_id,
       tb.fare_amount,
+      tb.ride_type,
+      tb.pickup_allowance_max,
       tb.passenger_count,
       tb.ride_category,
       tb.discount_amount,
@@ -5916,7 +6176,7 @@ AND EXISTS (
 AND (tb.expires_at IS NULL OR tb.expires_at > NOW())
   ORDER BY tb.id DESC
 `, [req.authenticatedDriverId]);
-    res.json(result.rows);
+    res.json(await routeXEnrichDriverBookings(req.authenticatedDriverId, result.rows));
   } catch (error) {
     res.status(500).json({
       error: error.message,
@@ -6026,13 +6286,114 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
       }
     }
 
-    // Only one driver can claim a waiting booking.
+    const pickupAllowanceBooking = await client.query(`
+      SELECT *
+      FROM public.trip_bookings
+      WHERE id = $1
+        AND booking_status = 'Waiting'
+        AND assigned_driver_id IS NULL
+      FOR UPDATE
+    `, [bookingId]);
+
+    if (!pickupAllowanceBooking.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        error: "This booking is no longer available."
+      });
+    }
+
+    const allowanceBooking = pickupAllowanceBooking.rows[0];
+
+    const approvedMax =
+      Number(allowanceBooking.pickup_allowance_max || 0);
+
+    let acceptedPickupAllowance = 0;
+    let acceptedPickupEta = null;
+    let acceptedPickupDistance = null;
+
+    if (
+      routeXPickupAllowanceEnabled() &&
+      allowanceBooking.ride_type === "now" &&
+      approvedMax > 0
+    ) {
+      const driverLocation = await client.query(`
+        SELECT current_lat, current_lng, location_updated_at
+        FROM public.drivers
+        WHERE id = $1
+      `, [driverId]);
+
+      const estimate = await getRouteXDriverPickupEstimate(
+        driverLocation.rows[0],
+        allowanceBooking.pickup_lat,
+        allowanceBooking.pickup_lng
+      );
+
+      if (!estimate) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          code: "pickup_estimate_unavailable",
+          error: "Please refresh your GPS location and try again."
+        });
+      }
+
+      if (estimate.pickup_allowance > approvedMax) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          code: "pickup_allowance_exceeds_maximum",
+          error: "Your pickup allowance exceeds the passenger's approved maximum."
+        });
+      }
+
+      if (
+        req.body.accepted_pickup_allowance !==
+        estimate.pickup_allowance
+      ) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          code: "pickup_allowance_confirmation_required",
+          ...estimate,
+          error: "Please review the updated pickup allowance."
+        });
+      }
+
+      acceptedPickupAllowance = estimate.pickup_allowance;
+      acceptedPickupEta = estimate.pickup_eta_minutes;
+      acceptedPickupDistance = estimate.pickup_distance_km;
+    }
+
+// Only one driver can claim a waiting booking.
     const result = await client.query(
       `
       UPDATE trip_bookings
       SET booking_status = 'Accepted',
           trip_status = 'Accepted',
-          assigned_driver_id = $2
+          assigned_driver_id = $2,
+          fare_before_pickup_allowance = CASE
+            WHEN $4::integer IS NOT NULL
+              THEN COALESCE(fare_before_pickup_allowance, fare_amount)
+            ELSE fare_before_pickup_allowance
+          END,
+          fare_amount = CASE
+            WHEN $4::integer IS NOT NULL
+              THEN COALESCE(fare_before_pickup_allowance, fare_amount)
+                   + $3::numeric
+            ELSE fare_amount
+          END,
+          passenger_amount = CASE
+            WHEN $4::integer IS NOT NULL
+              THEN GREATEST(
+                0,
+                COALESCE(fare_before_pickup_allowance, fare_amount)
+                - COALESCE(discount_amount, 0)
+              ) + $3::numeric
+            ELSE passenger_amount
+          END,
+          pickup_allowance = $3,
+          pickup_eta_minutes = $4,
+          pickup_distance_km = $5,
+          pickup_allowance_locked_at =
+            CASE WHEN $4::integer IS NOT NULL
+              THEN NOW() ELSE NULL END
       WHERE id = $1
         AND booking_status = 'Waiting'
         AND assigned_driver_id IS NULL
@@ -6067,7 +6428,13 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
         AND (expires_at IS NULL OR expires_at > NOW())
       RETURNING *
       `,
-      [bookingId, driverId],
+      [
+        bookingId,
+        driverId,
+        acceptedPickupAllowance,
+        acceptedPickupEta,
+        acceptedPickupDistance
+      ],
     );
 
     if (result.rows.length === 0) {
@@ -6389,6 +6756,24 @@ async function cancelAcceptedRouteXRide(req, res, actor) {
         SET booking_status = $2,
             trip_status = $2,
             assigned_driver_id = NULL,
+            fare_amount = CASE
+              WHEN pickup_allowance_locked_at IS NOT NULL
+                THEN fare_before_pickup_allowance
+              ELSE fare_amount
+            END,
+            passenger_amount = CASE
+              WHEN pickup_allowance_locked_at IS NOT NULL
+                THEN GREATEST(
+                  0,
+                  fare_before_pickup_allowance -
+                  COALESCE(discount_amount, 0)
+                )
+              ELSE passenger_amount
+            END,
+            pickup_allowance = 0,
+            pickup_eta_minutes = NULL,
+            pickup_distance_km = NULL,
+            pickup_allowance_locked_at = NULL,
             accepted_at = NULL,
             arrived_at = NULL,
             driver_arrived_at = NULL,
@@ -9676,7 +10061,29 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
     try { quote = verifyRouteXFareQuote(fare_quote_token); } catch { return res.status(409).json({ error: 'Fare quote expired. Refresh the suggested price.' }); }
     if (!quote || !['now','scheduled'].includes(quote.ride_type) || !quote.fare || !Number.isFinite(Number(quote.fare.fare)))
       return res.status(400).json({ error: 'A signed ride quote is required.' });
-    const scheduledPickup = quote.ride_type === 'scheduled' ? new Date(quote.scheduled_pickup_at) : null;
+    const approvedPickupAllowance =
+      validateRouteXPickupAllowanceMax(
+        req.body.pickup_allowance_max
+      );
+
+    const signedPickupAllowanceMax =
+      Number(quote.pickup_allowance_max || 0);
+
+    if (
+      approvedPickupAllowance === null ||
+      approvedPickupAllowance > signedPickupAllowanceMax ||
+      (
+        approvedPickupAllowance > 0 &&
+        !routeXPickupAllowanceEligible(quote)
+      )
+    ) {
+      return res.status(409).json({
+        code: "invalid_pickup_allowance",
+        error: "Please review and approve your maximum fare."
+      });
+    }
+
+const scheduledPickup = quote.ride_type === 'scheduled' ? new Date(quote.scheduled_pickup_at) : null;
     if (scheduledPickup && (!Number.isFinite(scheduledPickup.getTime()) || scheduledPickup.getTime() < Date.now() + 300000)) {
       return res.status(400).json({error: 'Scheduled pickup must be at least 5 minutes from now.'});
     }
@@ -9748,9 +10155,17 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       }
     }
 
-    if (offer < minimumRouteXOffer(offerCapacity.ride_category)) {
+    const minimumOfferFare =
+      calculateRouteXMinimumOffer(
+        quote.fare,
+        offerCapacity.ride_category
+      );
+
+    if (offer < minimumOfferFare) {
       return res.status(400).json({
-        error: "RouteX XL fare offers must be at least R100."
+        code: "offer_below_minimum",
+        minimum_offer_fare: minimumOfferFare,
+        error: `The minimum offer for this journey is R${minimumOfferFare}.`
       });
     }
 
@@ -9857,10 +10272,10 @@ app.post('/regional-fare-requests', fareOffersEnabled, authenticateFarePassenger
       }
 
       const result = await client.query(`INSERT INTO routex_fare_requests
-        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount,ride_type,scheduled_pickup_at,matching_opens_at)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($17::timestamptz,NOW() + INTERVAL '15 minutes'),$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18)
-        RETURNING id,status,expires_at,suggested_fare,passenger_offer,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount,ride_type,scheduled_pickup_at,matching_opens_at`,
-        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops),expectedGiveawayRewardId,expectedGiveawayDiscount,quote.ride_type,scheduledPickup,matchingOpens]);
+        (passenger_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,suggested_fare,passenger_offer,expires_at,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount,ride_type,scheduled_pickup_at,matching_opens_at,pickup_allowance_max,minimum_offer_fare)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($17::timestamptz,NOW() + INTERVAL '15 minutes'),$10,$11,$12,$13::jsonb,$14,$15,$16,$17,$18,$19,$20)
+        RETURNING id,status,expires_at,suggested_fare,passenger_offer,pickup_allowance_max,minimum_offer_fare,expected_loyalty_discount,passenger_count,ride_category,intermediate_stops,expected_giveaway_reward_id,expected_giveaway_discount,ride_type,scheduled_pickup_at,matching_opens_at`,
+        [req.farePassengerId,pickup_address.trim().slice(0,300),dropoff_address.trim().slice(0,300),...coords,Number(quote.fare.fare),offer,expectedLoyaltyDiscount,offerCapacity.passenger_count,offerCapacity.ride_category,JSON.stringify(stops),expectedGiveawayRewardId,expectedGiveawayDiscount,quote.ride_type,scheduledPickup,matchingOpens,approvedPickupAllowance,minimumOfferFare]);
       await client.query('COMMIT');
 
       if (!scheduledPickup) {
@@ -9960,7 +10375,7 @@ app.get('/regional-fare-requests/mine', fareOffersEnabled, authenticateFarePasse
 app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver, async (req, res) => {
   try {
     const driver = await pool.query(
-      `SELECT id, current_lat, current_lng
+      `SELECT id, current_lat, current_lng, location_updated_at
        FROM drivers
        WHERE id = $1
          AND status = 'Available'
@@ -9995,6 +10410,8 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
          r.ride_category,
          r.intermediate_stops,
          r.passenger_offer,
+          r.pickup_allowance_max,
+          r.minimum_offer_fare,
          r.expires_at,
          r.created_at, r.ride_type, r.scheduled_pickup_at, r.matching_opens_at,
          o.response AS my_response,
@@ -10059,51 +10476,7 @@ app.get('/driver/regional-fare-requests', fareOffersEnabled, authenticateDriver,
       [current_lat, current_lng, req.authenticatedDriverId, req.query.supports_scheduled_offers === "1"]
     );
 
-    // Calculate actual road distance using OSRM
-    const results = await Promise.all(
-      rows.rows.map(async (request) => {
-        let distance_km = null;
-
-        try {
-          const coordinates = buildRouteCoordinates(
-            {
-              lat: request.pickup_lat,
-              lng: request.pickup_lng
-            },
-            request.intermediate_stops || [],
-            {
-              lat: request.dropoff_lat,
-              lng: request.dropoff_lng
-            }
-          );
-
-          const url =
-            `https://router.project-osrm.org/route/v1/driving/` +
-            `${coordinates}?overview=false`;
-
-          const response = await fetch(url, {
-            signal: AbortSignal.timeout(5000)
-          });
-
-          if (response.ok) {
-            const data = await response.json();
-            const metres = Number(data.routes?.[0]?.distance);
-
-            if (Number.isFinite(metres) && metres >= 0) {
-              distance_km = Number((metres / 1000).toFixed(1));
-            }
-          }
-        } catch (error) {
-          console.error("RouteX distance calculation error:", error);
-        }
-
-        return {
-          ...request,
-          distance_km
-        };
-      })
-    );
-
+    const results = await Promise.all(rows.rows.map(request => routeXDriverDistanceFields(driver.rows[0], request)));
     return res.json(results);
 
   } catch (error) {
@@ -10355,7 +10728,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
       const passengerId = preliminary.rows[0].passenger_id;
       await client.query('SELECT pg_advisory_xact_lock($1)', [Number(passengerId)]);
       const driverResult = await client.query(`
-        SELECT id, current_lat, current_lng, passenger_capacity, xl_approved FROM drivers
+        SELECT id, current_lat, current_lng, location_updated_at, passenger_capacity, xl_approved FROM drivers
         WHERE id = $1 AND status = 'Available' AND is_online = true
           AND current_lat IS NOT NULL AND current_lng IS NOT NULL
           AND last_online_at > NOW() - INTERVAL '2 minutes'
@@ -10414,11 +10787,65 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         });
       }
       if (!positiveFare(agreedFare) ||
-          agreedFare < minimumRouteXOffer(request.ride_category)) {
+          agreedFare < getRouteXStoredMinimumOffer(request)) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'Passenger fare is invalid.' });
       }
-      const previousResponse = await client.query(`
+      const negotiatedPickupMax =
+        Number(request.pickup_allowance_max || 0);
+
+      let negotiatedPickupEstimate = null;
+      let negotiatedPickupAllowance = 0;
+
+      if (
+        routeXPickupAllowanceEnabled() &&
+        request.ride_type === "now" &&
+        negotiatedPickupMax > 0
+      ) {
+        negotiatedPickupEstimate =
+          await getRouteXDriverPickupEstimate(
+            d,
+            request.pickup_lat,
+            request.pickup_lng
+          );
+
+        if (!negotiatedPickupEstimate) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            code: "pickup_estimate_unavailable",
+            error: "Refresh your GPS location and try again."
+          });
+        }
+
+        negotiatedPickupAllowance =
+          negotiatedPickupEstimate.pickup_allowance;
+
+        if (negotiatedPickupAllowance > negotiatedPickupMax) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            code: "pickup_allowance_exceeds_maximum",
+            error: "Pickup allowance exceeds the passenger's approved maximum."
+          });
+        }
+
+        if (
+          req.body.accepted_pickup_allowance !==
+          negotiatedPickupAllowance
+        ) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            code: "pickup_allowance_confirmation_required",
+            ...negotiatedPickupEstimate,
+            final_fare: agreedFare + negotiatedPickupAllowance,
+            error: "Please review the updated pickup allowance."
+          });
+        }
+      }
+
+      const finalAgreedFare =
+        agreedFare + negotiatedPickupAllowance;
+
+const previousResponse = await client.query(`
         SELECT id FROM routex_driver_offers
         WHERE request_id = $1 AND driver_id = $2 AND status NOT IN ('superseded', 'passenger_rejected')
         LIMIT 1
@@ -10536,7 +10963,35 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
           });
         }
       }
-      // The unique (request_id, driver_id) offer row may be superseded
+      if (negotiatedPickupEstimate !== null) {
+        const adjustedBooking = await client.query(`
+          UPDATE public.trip_bookings
+          SET fare_before_pickup_allowance = fare_amount,
+              fare_amount = fare_amount + $2::numeric,
+              passenger_amount = passenger_amount + $2::numeric,
+              pickup_allowance = $2,
+              pickup_allowance_max = $3,
+              pickup_eta_minutes = $4,
+              pickup_distance_km = $5,
+              pickup_allowance_locked_at = NOW()
+          WHERE id = $1
+          RETURNING *
+        `, [
+          booking.id,
+          negotiatedPickupAllowance,
+          negotiatedPickupMax,
+          negotiatedPickupEstimate.pickup_eta_minutes,
+          negotiatedPickupEstimate.pickup_distance_km
+        ]);
+
+        if (adjustedBooking.rowCount !== 1) {
+          throw new Error("Unable to lock pickup allowance.");
+        }
+
+        booking = adjustedBooking.rows[0];
+      }
+
+// The unique (request_id, driver_id) offer row may be superseded
       // from a previous negotiation round.
       const offerResult = await client.query(`
         INSERT INTO routex_driver_offers
@@ -10547,7 +11002,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
               response = 'accept', status = 'selected', acknowledged_stops = EXCLUDED.acknowledged_stops, route_acknowledged_at = EXCLUDED.route_acknowledged_at, updated_at = NOW()
           WHERE routex_driver_offers.status IN ('superseded', 'passenger_rejected')
         RETURNING id
-      `, [requestId, d.id, agreedFare, JSON.stringify(Array.isArray(req.body.acknowledged_stops) ? req.body.acknowledged_stops.map(s => ({stop_order: s?.stop_order, address: s?.address})) : [])]);
+      `, [requestId, d.id, finalAgreedFare, JSON.stringify(Array.isArray(req.body.acknowledged_stops) ? req.body.acknowledged_stops.map(s => ({stop_order: s?.stop_order, address: s?.address})) : [])]);
       if (!offerResult.rowCount) {
         await client.query('ROLLBACK');
         return res.status(409).json({ error: 'You already responded to this passenger offer.' });
@@ -10557,13 +11012,30 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
         SET status = 'superseded', updated_at = NOW()
         WHERE request_id = $1 AND id <> $2 AND status = 'active'
       `, [requestId, offerResult.rows[0].id]);
-      await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [d.id]);
+      if (negotiatedPickupEstimate !== null) {
+        await client.query(`
+          UPDATE public.routex_driver_offers
+          SET pickup_allowance = $2,
+              pickup_eta_minutes = $3,
+              pickup_distance_km = $4,
+              fare_before_pickup_allowance = $5
+          WHERE id = $1
+        `, [
+          offerResult.rows[0].id,
+          negotiatedPickupAllowance,
+          negotiatedPickupEstimate.pickup_eta_minutes,
+          negotiatedPickupEstimate.pickup_distance_km,
+          agreedFare
+        ]);
+      }
+
+await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [d.id]);
       await client.query(`
         UPDATE routex_fare_requests
         SET status = 'confirmed', selected_driver_id = $2, agreed_fare = $3,
             booking_id = $4, updated_at = NOW()
         WHERE id = $1
-      `, [requestId, d.id, agreedFare, booking.id]);
+      `, [requestId, d.id, finalAgreedFare, booking.id]);
       await client.query(`
         INSERT INTO notifications (recipient_type, recipient_id, title, message)
         VALUES ('passenger', $1, 'Ride Confirmed',
@@ -10582,7 +11054,7 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
 
       return res.status(201).json({
         status: 'confirmed', auto_confirmed: true, booking,
-        agreed_fare: agreedFare, driver_id: d.id
+        agreed_fare: finalAgreedFare, driver_id: d.id
       });
     } catch (error) {
       try { await client.query('ROLLBACK'); } catch (_) {}
@@ -10622,10 +11094,12 @@ app.post('/driver/regional-fare-requests/:id/respond', fareOffersEnabled, authen
     const nearby=await client.query(`SELECT (6371*ACOS(LEAST(1,GREATEST(-1,COS(RADIANS($1))*COS(RADIANS($2))*COS(RADIANS($3)-RADIANS($4))+SIN(RADIANS($1))*SIN(RADIANS($2)))))) AS km`,[d.current_lat,r.pickup_lat,d.current_lng,r.pickup_lng]);
     if (Number(nearby.rows[0].km)>30) {await client.query('ROLLBACK');return res.status(403).json({error:'Pickup is outside your 30 km service radius.'});}
     if (response === 'counter' &&
-        fare < minimumRouteXOffer(r.ride_category)) {
+        fare < getRouteXStoredMinimumOffer(r)) {
       await client.query('ROLLBACK');
       return res.status(400).json({
-        error: "RouteX XL counteroffers must be at least R100."
+        code: "offer_below_minimum",
+        minimum_offer_fare: getRouteXStoredMinimumOffer(r),
+        error: `The minimum counteroffer is R${getRouteXStoredMinimumOffer(r)}.`
       });
     }
 
@@ -10741,7 +11215,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
     );
 
     const found = await client.query(`
-      SELECT id, passenger_offer, expected_loyalty_discount, expected_giveaway_reward_id, expected_giveaway_discount, ride_category, scheduled_pickup_at
+      SELECT id, passenger_offer, expected_loyalty_discount, expected_giveaway_reward_id, expected_giveaway_discount, ride_category, scheduled_pickup_at, ride_type, pickup_allowance_max, minimum_offer_fare
       FROM routex_fare_requests
       WHERE id = $1
         AND passenger_id = $2
@@ -10759,10 +11233,43 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
 
     const previous = found.rows[0];
 
-    if (fare < minimumRouteXOffer(previous.ride_category)) {
+    const previousPickupAllowance =
+      Number(previous.pickup_allowance_max || 0);
+
+    const revisedPickupAllowance =
+      validateRouteXPickupAllowanceMax(
+        req.body.pickup_allowance_max
+      );
+
+    if (
+      revisedPickupAllowance === null ||
+      revisedPickupAllowance > previousPickupAllowance ||
+      (
+        revisedPickupAllowance > 0 &&
+        (
+          !routeXPickupAllowanceEnabled() ||
+          previous.ride_type !== "now"
+        )
+      )
+    ) {
+      await client.query("ROLLBACK");
+
+      return res.status(409).json({
+        code: "invalid_pickup_allowance",
+        error: "Please refresh your quote and approve your maximum fare."
+      });
+    }
+
+    const pickupAllowanceChanged =
+      previousPickupAllowance !== revisedPickupAllowance;
+
+
+    if (fare < getRouteXStoredMinimumOffer(previous)) {
       await client.query('ROLLBACK');
       return res.status(400).json({
-        error: "RouteX XL fare offers must be at least R100."
+        code: "offer_below_minimum",
+        minimum_offer_fare: getRouteXStoredMinimumOffer(previous),
+        error: `The minimum offer is R${getRouteXStoredMinimumOffer(previous)}.`
       });
     }
     let expectedDiscount = null;
@@ -10868,7 +11375,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
       previousGiveawayDiscount !== expectedGiveawayDiscount;
 
     if (
-      !fareChanged &&
+      !fareChanged && !pickupAllowanceChanged &&
       previousDiscount === expectedDiscount &&
       !giveawayChanged
     ) {
@@ -10878,7 +11385,7 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
       });
     }
 
-    if (fareChanged) {
+    if (fareChanged || pickupAllowanceChanged) {
       await client.query(`
         UPDATE routex_driver_offers
         SET status = 'superseded', updated_at = NOW()
@@ -10892,10 +11399,10 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
       SET passenger_offer = $2,
           expected_loyalty_discount = $3,
           expected_giveaway_reward_id = $4,
-          expected_giveaway_discount = $5,
+          expected_giveaway_discount = $5, pickup_allowance_max = $6,
           updated_at = NOW()
       WHERE id = $1
-      RETURNING id, passenger_offer, expires_at,
+      RETURNING id, passenger_offer, expires_at, pickup_allowance_max,
                 status, expected_loyalty_discount,
                 expected_giveaway_reward_id,
                 expected_giveaway_discount
@@ -10904,14 +11411,15 @@ app.post('/regional-fare-requests/:id/revise', fareOffersEnabled, authenticateFa
       fare,
       expectedDiscount,
       expectedGiveawayRewardId,
-      expectedGiveawayDiscount
+      expectedGiveawayDiscount,
+      revisedPickupAllowance
     ]);
 
     await client.query('COMMIT');
 
     return res.json({
       ...updated.rows[0],
-      fare_changed: fareChanged
+      fare_changed: fareChanged, pickup_allowance_changed: pickupAllowanceChanged
     });
 
   } catch (e) {
@@ -11109,7 +11617,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
     const offer = offerResult.rows[0];
     const agreedFare = Number(offer?.offered_fare);
     if (!offer || !positiveFare(agreedFare) ||
-        agreedFare < minimumRouteXOffer(request.ride_category)) {
+        agreedFare < getRouteXStoredMinimumOffer(request)) {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'This driver offer is no longer valid.' });
     }
@@ -11949,7 +12457,36 @@ const pickupSurcharge = 0;
 
   expires_at: Date.now() + ROUTEX_FARE_QUOTE_TTL_MS,
 };
-    const fare_quote_token = signRouteXFareQuote(quotePayload);
+    const pickupAllowanceSupported =
+      req.query.supports_pickup_allowance === "1";
+
+    const pickupAllowanceMax =
+      pickupAllowanceSupported &&
+      routeXPickupAllowanceEligible({
+        ...quotePayload,
+        ride_type: rideType,
+        fare
+      })
+        ? 40
+        : 0;
+
+    quotePayload.pickup_allowance_max = pickupAllowanceMax;
+
+    fare.pickup_allowance_max = pickupAllowanceMax;
+
+    fare.maximum_fare =
+      Number(fare.fare) + pickupAllowanceMax;
+
+const minimumOfferFare =
+      calculateRouteXMinimumOffer(
+        fare,
+        rideCapacity.ride_category
+      );
+
+    fare.minimum_offer_fare = minimumOfferFare;
+    quotePayload.minimum_offer_fare = minimumOfferFare;
+
+const fare_quote_token = signRouteXFareQuote(quotePayload);
     console.log("RouteX fare quote:", {
       ...fare,
       pickup_driver_id: pickupEstimate?.driver_id ?? null,

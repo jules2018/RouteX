@@ -6,6 +6,8 @@ import type { RouteXStop } from "./RouteXStopSelector";
 
 type FareOffer = { id: number; driver_id: number; driver_name?: string | null; driver_profile_image?: string | null; offered_fare: number; response: string; status: string; loyalty_discount?: number; passenger_amount?: number; giveaway_reward_id?: string | null; giveaway_discount?: number };
 type FareRequest = {
+  minimum_offer_fare?: number | string | null;
+  pickup_allowance_max?: number | string | null;
   scheduled_pickup_at?: string | null; matching_opens_at?: string | null;
   pickup_address?: string;
   dropoff_address?: string;
@@ -25,14 +27,17 @@ const MAX_OFFER = 10000;
 const OFFER_STEP = 5;
 const XL_MIN_OFFER = 100;
 
-const minimumOffer = (category?: string | null) =>
-  category === "xl" ? XL_MIN_OFFER : MIN_OFFER;
+const minimumOffer = (category?: string | null, stored?: number | string | null) =>
+  Math.max(category === "xl" ? XL_MIN_OFFER : MIN_OFFER, Number(stored) || 0);
 
 const clampOffer = (value: number, minimum = MIN_OFFER) =>
   Math.min(MAX_OFFER, Math.max(minimum, Math.round(value / OFFER_STEP) * OFFER_STEP));
 
-export function PassengerRegionalOffers({ scheduledPickupAt, stops, passengerCount, suggestedFare, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { scheduledPickupAt?: string; stops?: RouteXStop[]; passengerCount?: number; suggestedFare: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
-  const initialMinimum = minimumOffer(Number(passengerCount) >= 5 ? "xl" : "normal");
+export function PassengerRegionalOffers({ scheduledPickupAt, stops, passengerCount, suggestedFare, minimumOfferFare = 0, pickupAllowanceMax = 0, loyaltyDiscount = 0, quoteToken, pickupAddress, dropoffAddress, pickupLat, pickupLng }: { scheduledPickupAt?: string; stops?: RouteXStop[]; passengerCount?: number; suggestedFare: number; minimumOfferFare?: number; pickupAllowanceMax?: number; loyaltyDiscount?: number; quoteToken: string; pickupAddress: string; dropoffAddress: string; pickupLat: number; pickupLng: number }) {
+  const initialMinimum = minimumOffer(Number(passengerCount) >= 5 ? "xl" : "normal", minimumOfferFare);
+  const [approvedAllowance, setApprovedAllowance] = useState(0);
+  useEffect(() => { setApprovedAllowance(0); }, [quoteToken]);
+  const approvedCap = Math.min(approvedAllowance, pickupAllowanceMax);
   const [amount, setAmount] = useState(() => clampOffer(Number.isFinite(suggestedFare) ? suggestedFare : initialMinimum, initialMinimum));
   const [request, setRequest] = useState<FareRequest | null>(null);
   const [giveaway, setGiveaway] = useState<{
@@ -41,7 +46,7 @@ export function PassengerRegionalOffers({ scheduledPickupAt, stops, passengerCou
     expires: string;
   } | null>(null);
   const activeMinimum = request?.status === "open"
-    ? minimumOffer(request.ride_category)
+    ? minimumOffer(request.ride_category, request.minimum_offer_fare)
     : initialMinimum;
   const trackedRequestId = useRef<number | null>(null);
   const [error, setError] = useState("");
@@ -310,7 +315,7 @@ export function PassengerRegionalOffers({ scheduledPickupAt, stops, passengerCou
     try {
       const r = await fetch(`${API_URL}/regional-fare-requests`, {
         method: "POST", headers: headers(t),
-        body: JSON.stringify({ fare_quote_token: quoteToken, ...(stops?.length ? { stops } : {}), ...(passengerCount !== undefined ? { passenger_count: passengerCount } : {}), pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, expected_loyalty_discount: expectedDiscount, ...giveawayPayload }),
+        body: JSON.stringify({ fare_quote_token: quoteToken, ...(stops?.length ? { stops } : {}), ...(passengerCount !== undefined ? { passenger_count: passengerCount } : {}), pickup_address: pickupAddress, dropoff_address: dropoffAddress, passenger_offer: amount, pickup_allowance_max: approvedCap, expected_loyalty_discount: expectedDiscount, ...giveawayPayload }),
       });
       const data = await r.json();
       if (!r.ok) throw Error(data.error || "Could not submit offer.");
@@ -332,7 +337,7 @@ export function PassengerRegionalOffers({ scheduledPickupAt, stops, passengerCou
     setRevising(true);setError('');
     try {
       const r=await fetch(`${API_URL}/regional-fare-requests/${request.id}/revise`, {
-        method:'POST',headers:headers(t),body:JSON.stringify({passenger_offer:amount,expected_loyalty_discount:expectedDiscount,...giveawayPayload})
+        method:'POST',headers:headers(t),body:JSON.stringify({passenger_offer:amount,pickup_allowance_max:Number(request.pickup_allowance_max || 0),expected_loyalty_discount:expectedDiscount,...giveawayPayload})
       });
       const data=await r.json();if (!r.ok) throw new Error(data.error || 'Unable to revise offer.');
       setRequest(old=>old?{...old,...data,passenger_offer:Number(data.passenger_offer),offers:data.fare_changed === false ? old.offers : []}:old);
@@ -559,6 +564,7 @@ export function PassengerRegionalOffers({ scheduledPickupAt, stops, passengerCou
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3 [&::-webkit-details-marker]:hidden">
                 <div>
                   <p className="text-[10px] opacity-60">Your fare offer</p>
+                  <p className="text-[10px]">Maximum automatic fare R{Number(request.passenger_offer) + Number(request.pickup_allowance_max || 0)}</p>
                   <p className="text-2xl font-bold text-[#e95432]">
                     R{Number(request.passenger_offer).toFixed(2)}
                   </p>
@@ -597,7 +603,7 @@ export function PassengerRegionalOffers({ scheduledPickupAt, stops, passengerCou
                     request.expected_loyalty_discount != null && giveawayUnchanged)}
                   className="w-full rounded-xl bg-[#e95432] px-3 py-3 text-xs font-bold text-white shadow-md disabled:opacity-40">
                   {revising ? "Updating..." : "Confirm updated fare"}
-                  {" | "}You pay R{Math.max(0,amount-(expectedGiveaway || expectedDiscount))}
+                  {" | "}Maximum automatic payment R{Math.max(0,amount-(expectedGiveaway || expectedDiscount)) + Number(request.pickup_allowance_max || 0)}
                 </button>
 
                 {(expectedGiveaway > 0 || expectedDiscount > 0) && (
@@ -862,7 +868,7 @@ Your submitted route is fixed. Cancel this offer to change your journey.
         </span>
         <span className="shrink-0 text-right">
           <span className="block text-[9px]">You pay</span>
-          <span className="text-[20px]">R{Math.max(0, amount - (expectedGiveaway || expectedDiscount))}</span>
+          <span className="text-[20px]">R{Math.max(0, amount - (expectedGiveaway || expectedDiscount)) + (request?.status === "open" ? Number(request.pickup_allowance_max || 0) : approvedCap)}</span>
         </span>
       </button>
             <p className="mt-3 px-1 text-[10px] leading-relaxed text-[#657184] dark:text-white/60">Revising your fare replaces previous driver offers. Drivers can respond again. Your offer expiry does not change.</p>
@@ -927,6 +933,13 @@ Your submitted route is fixed. Cancel this offer to change your journey.
   return <section className="mt-0 rounded-[24px] bg-[#e9edf5] p-3 text-[#202c40] shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:bg-[#242b39] dark:text-white dark:shadow-[7px_7px_18px_rgba(0,0,0,0.07),-7px_-7px_18px_rgba(48,51,61,0.85)]">
     <h3 className="text-sm font-bold">{scheduledPickupAt ? "Schedule your ride" : "Offer your fare"}</h3>
     <p className="mt-1 text-xs">RouteX suggested fare: <strong>R{suggestedFare.toFixed(2)}</strong></p>
+    <p className="mt-1 text-xs">Minimum offer: R{activeMinimum}</p>
+    {pickupAllowanceMax > 0 && !request && quoteToken && <label className="mt-3 block text-xs">Optional pickup allowance
+      <select className="ml-2 rounded-lg p-2 text-slate-900" value={approvedCap} onChange={e => setApprovedAllowance(Number(e.target.value))}>
+        {[0,10,20,30,40].filter(v => v <= pickupAllowanceMax).map(v => <option key={v} value={v}>Up to R{v}</option>)}
+      </select>
+      <span className="mt-1 block">Maximum automatic fare: R{amount + approvedCap}. Counteroffers require separate approval.</span>
+    </label>}
     {confirmedBookingId !== null ? <div className="mt-3 rounded-xl bg-white/70 p-4 text-sm">
       <p className="font-bold">Booking confirmed · #{confirmedBookingId}</p>
       <p className="mt-1">Your driver has been assigned. View your booking in the passenger portal.</p>
@@ -1025,7 +1038,7 @@ Your submitted route is fixed. Cancel this offer to change your journey.
         {(expectedGiveaway > 0 || expectedDiscount > 0) && (
           <span className="shrink-0 text-right">
             <span className="block text-[9px] font-medium">You pay</span>
-            <span className="text-[21px] font-bold">R{Math.max(0, amount - (expectedGiveaway || expectedDiscount))}</span>
+            <span className="text-[21px] font-bold">R{Math.max(0, amount - (expectedGiveaway || expectedDiscount)) + (request?.status === "open" ? Number(request.pickup_allowance_max || 0) : approvedCap)}</span>
           </span>
         )}
         <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ffffff]/20 text-lg shadow-[2px_2px_5px_#bd452d]">
@@ -1038,6 +1051,8 @@ Your submitted route is fixed. Cancel this offer to change your journey.
 }
 
 type DriverRequest = {
+  minimum_offer_fare?: number | string | null;
+  pickup_allowance_max?: number | string | null;
   passenger_name?: string | null;
   passenger_profile_image?: string | null;
   scheduled_pickup_at?: string | null;
@@ -1050,7 +1065,7 @@ type DriverRequest = {
     arrived_at?: string | null;
     departed_at?: string | null;
   }>;
- passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; pickup_address: string; dropoff_address: string; suggested_fare: number; passenger_offer: number; expires_at: string; distance_km?: number | null; my_response?: string | null; my_fare?: number | null; my_status?: string | null };
+ passenger_count?: number | null; ride_category?: "normal" | "xl"; id: number; pickup_address: string; dropoff_address: string; suggested_fare: number; passenger_offer: number; expires_at: string; distance_km?: number | null; pickup_distance_km?: number | null; pickup_duration_min?: number | null; trip_duration_min?: number | null; total_distance_km?: number | null; total_duration_min?: number | null; my_response?: string | null; my_fare?: number | null; my_status?: string | null };
 export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) {
   const [requests, setRequests] = useState<DriverRequest[]>([]);
   const [counter, setCounter] = useState<Record<number, number>>({});
@@ -1106,6 +1121,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
     };
   }, [isAvailable]);
   async function respond(id: number, response: "accept" | "counter" | "decline", passengerOffer: number) {
+
     const routeRequest = requests.find(r => r.id === id);
 
     if (!routeRequest) {
@@ -1137,12 +1153,21 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
     }
 
     setError(""); const token = localStorage.getItem("driverToken"); if (!token) { setError("Sign in again."); return; }
-    const fare = response === "counter" ? (counter[id] ?? clampOffer(passengerOffer, minimumOffer(routeRequest.ride_category))) : passengerOffer;
-    if (response === "counter" && (!Number.isFinite(fare) || fare < minimumOffer(routeRequest.ride_category) || fare > 10000 || Math.round(fare * 100) !== fare * 100)) { setError(`Enter a valid counteroffer (R${minimumOffer(routeRequest.ride_category)} to R10,000).`); return; }
+    const fare = response === "counter" ? (counter[id] ?? clampOffer(passengerOffer, minimumOffer(routeRequest.ride_category, routeRequest.minimum_offer_fare))) : passengerOffer;
+    if (response === "counter" && (!Number.isFinite(fare) || fare < minimumOffer(routeRequest.ride_category, routeRequest.minimum_offer_fare) || fare > 10000 || Math.round(fare * 100) !== fare * 100)) { setError(`Enter a valid counteroffer (R${minimumOffer(routeRequest.ride_category, routeRequest.minimum_offer_fare)} to R10,000).`); return; }
     setBusy(id);
     try {
-      const r = await fetch(`${API_URL}/driver/regional-fare-requests/${id}/respond`, { method: "POST", headers: headers(token), body: JSON.stringify({ supports_scheduled_offers: true, response, offered_fare: fare, acknowledged_stops: acknowledgedStops }) });
-      const data = await r.json(); if (!r.ok) throw Error(data.error || "Unable to respond.");
+      const send = (allowance?: number) => fetch(`${API_URL}/driver/regional-fare-requests/${id}/respond`, { method: "POST", headers: headers(token), body: JSON.stringify({ supports_scheduled_offers: true, response, offered_fare: fare, acknowledged_stops: acknowledgedStops, accepted_pickup_allowance: allowance }) });
+      let r = await send();
+      let data = await r.json();
+      if (r.status === 409 && response === "accept" && data.pickup_allowance != null && data.final_fare != null) {
+        const extra = Number(data.pickup_allowance);
+        if ([0,10,20,30,40].includes(extra) && extra <= Number(routeRequest.pickup_allowance_max || 0) && Number(data.final_fare) === fare + extra) {
+          if (!window.confirm(`Pickup: ${data.pickup_distance_km} km / ${data.pickup_eta_minutes} min.\nPickup allowance: R${extra}\nTotal earnings: R${fare + extra}\nAccept this fare?`)) return;
+          r = await send(extra); data = await r.json();
+        }
+      }
+      if (!r.ok) throw Error(data.error || "Unable to respond.");
       if (response === "decline") {
         hiddenDeclines.current.add(id);
         setRequests(old => old.filter(x => x.id !== id));
@@ -1184,37 +1209,70 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
   </div>
 </div>
 
-<div className="mb-4 flex items-center justify-between gap-3 rounded-[18px] bg-[#e9eef6] px-3 py-3 shadow-[5px_5px_11px_#c5cedb,-5px_-5px_11px_#ffffff] dark:bg-[#28384d] dark:shadow-[5px_5px_11px_#172334,-5px_-5px_11px_#354a64]">
-  <div className="min-w-0">
-    <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#d95738] dark:text-[#ff9878]">
-      {r.scheduled_pickup_at ? "Scheduled ride" : "Ride now"}
-    </p>
-    {r.scheduled_pickup_at ? (
-      <p className="mt-1 text-xs font-bold leading-relaxed">
-        {new Date(r.scheduled_pickup_at).toLocaleString("en-ZA", {
-          timeZone: "Africa/Johannesburg",
-          weekday: "short",
-          day: "numeric",
-          month: "short",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false
-        })}
+<div className="mb-4 rounded-[20px] bg-[#263750] p-4 text-white shadow-[7px_7px_14px_#bcc6d5,-6px_-6px_14px_#ffffff] dark:shadow-[7px_7px_14px_#172334,-6px_-6px_14px_#354a64]">
+  <div className="flex items-start justify-between gap-3">
+    <div className="min-w-0">
+      <p className="text-[10px] font-bold uppercase tracking-widest text-slate-300">
+        Passenger offer
       </p>
-    ) : (
-      <p className="mt-1 font-semibold">Immediate pickup</p>
-    )}
+      <p className="mt-1 text-[32px] font-extrabold leading-none tabular-nums">
+        R{Number(r.passenger_offer).toFixed(2)}
+      </p>
+    </div>
+    <div className="max-w-[45%] text-right">
+      <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#ff9878]">
+        {r.scheduled_pickup_at ? "Scheduled ride" : "Ride now"}
+      </p>
+      <p className="mt-1 text-[11px] font-semibold text-slate-200">
+        {r.scheduled_pickup_at
+          ? new Date(r.scheduled_pickup_at).toLocaleString("en-ZA", {
+              timeZone: "Africa/Johannesburg",
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false
+            })
+          : "Immediate pickup"}
+      </p>
+    </div>
   </div>
-  <div className="shrink-0 text-right">
-    <p className="text-[9px] font-bold uppercase tracking-wider opacity-70">
-      Passenger offer
-    </p>
-    <p className="text-[25px] font-extrabold tabular-nums text-[#e95432] dark:text-[#ff9878]">
-      R{Number(r.passenger_offer).toFixed(2)}
-    </p>
+
+  <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/15 pt-3">
+    <div>
+      <p className="text-[10px] font-medium text-slate-300">
+        Distance to pickup
+      </p>
+      <p className="mt-1 text-[21px] font-extrabold tabular-nums">
+        {r.pickup_distance_km != null && Number.isFinite(Number(r.pickup_distance_km))
+          ? `${Number(r.pickup_distance_km).toFixed(1)} km`
+          : "Unavailable"}
+      </p>
+      <p className="mt-1 text-[11px] text-slate-300">
+        {r.pickup_duration_min != null
+          ? `${r.pickup_duration_min} min away`
+          : "ETA unavailable"}
+      </p>
+    </div>
+
+    <div className="border-l border-white/15 pl-3">
+      <p className="text-[10px] font-medium text-slate-300">
+        Passenger journey
+      </p>
+      <p className="mt-1 text-[21px] font-extrabold tabular-nums">
+        {r.distance_km != null && Number.isFinite(Number(r.distance_km))
+          ? `${Number(r.distance_km).toFixed(1)} km`
+          : "Unavailable"}
+      </p>
+      <p className="mt-1 text-[11px] text-slate-300">
+        {r.trip_duration_min != null
+          ? `${r.trip_duration_min} min drive`
+          : "ETA unavailable"}
+      </p>
+    </div>
   </div>
 </div>
-
 <div className="space-y-3">
   <div>
     <p className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider opacity-70"><span className="h-2.5 w-2.5 rounded-full bg-[#16a34a]" />Pickup</p>
@@ -1245,11 +1303,33 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
   </div>
 </div>
       <RouteXCapacityLabel ride={r} />
-      <p className="mt-2 text-[11px] font-semibold text-[#52647d] dark:text-slate-200">
-        📍 Trip distance: {r.distance_km != null && Number.isFinite(Number(r.distance_km))
-          ? `${Number(r.distance_km).toFixed(1)} km`
-          : "Not available"}
-      </p>
+      <div className="mt-3 rounded-[16px] bg-[#e9eef6] px-3 py-3 shadow-[5px_5px_10px_#c5cedb,-5px_-5px_10px_#ffffff] dark:bg-[#28384d] dark:shadow-[5px_5px_10px_#172334,-5px_-5px_10px_#354a64]">
+  <div className="flex items-center justify-between gap-2">
+    <span className="text-[11px] font-semibold opacity-70">
+      Total driving distance
+    </span>
+    <span className="text-[15px] font-extrabold tabular-nums">
+      {r.total_distance_km != null
+        ? `${Number(r.total_distance_km).toFixed(1)} km`
+        : "Unavailable"}
+    </span>
+  </div>
+  <div className="mt-1 flex items-center justify-between gap-2">
+    <span className="text-[10px] opacity-70">
+      Estimated driving time
+    </span>
+    <span className="text-[11px] font-bold">
+      {r.total_duration_min != null
+        ? `${r.total_duration_min} min`
+        : "Unavailable"}
+    </span>
+  </div>
+  {r.scheduled_pickup_at && (
+    <p className="mt-2 text-[10px] opacity-60">
+      Pickup estimate based on your current location.
+    </p>
+  )}
+</div>
 
 
       {r.my_status === "active" ? <p className="mt-3 rounded-xl bg-white/60 p-3 font-semibold dark:bg-[#34465e]">Your {r.my_response === "counter" ? "counteroffer" : "accepted fare"}: R{Number(r.my_fare).toFixed(2)} · Awaiting passenger decision</p> : r.my_status === "passenger_rejected"
@@ -1304,12 +1384,12 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
       </div>
       <p className="mb-1 mt-3 text-[10px] font-bold uppercase tracking-[0.12em] text-[#59677d] dark:text-white/70">Your counteroffer</p>
       <div className="grid w-full grid-cols-[42px_minmax(0,1fr)_42px] gap-2">
-        <button type="button" aria-label="Decrease counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) <= minimumOffer(r.ride_category)} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.max(minimumOffer(r.ride_category), (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) - OFFER_STEP) }))} className="h-11 rounded-[14px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]">−</button>
-        <div className="flex h-11 items-center justify-center rounded-[14px] bg-[#e9eef6] text-xl font-extrabold tabular-nums text-[#203149] shadow-[5px_5px_10px_#c5cedb,-5px_-5px_10px_#ffffff] dark:bg-[#28384d] dark:text-white dark:shadow-[5px_5px_10px_#172334,-5px_-5px_10px_#354a64]">R{(counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))).toFixed(2)}</div>
-        <button type="button" aria-label="Increase counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) >= MAX_OFFER} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.min(MAX_OFFER, (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category))) + OFFER_STEP) }))} className="h-11 rounded-[14px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]">+</button>
+        <button type="button" aria-label="Decrease counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category, r.minimum_offer_fare))) <= minimumOffer(r.ride_category, r.minimum_offer_fare)} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.max(minimumOffer(r.ride_category, r.minimum_offer_fare), (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category, r.minimum_offer_fare))) - OFFER_STEP) }))} className="h-11 rounded-[14px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]">−</button>
+        <div className="flex h-11 items-center justify-center rounded-[14px] bg-[#e9eef6] text-xl font-extrabold tabular-nums text-[#203149] shadow-[5px_5px_10px_#c5cedb,-5px_-5px_10px_#ffffff] dark:bg-[#28384d] dark:text-white dark:shadow-[5px_5px_10px_#172334,-5px_-5px_10px_#354a64]">R{(counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category, r.minimum_offer_fare))).toFixed(2)}</div>
+        <button type="button" aria-label="Increase counteroffer by R5" disabled={busy === r.id || (counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category, r.minimum_offer_fare))) >= MAX_OFFER} onClick={() => setCounter(old => ({ ...old, [r.id]: Math.min(MAX_OFFER, (old[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category, r.minimum_offer_fare))) + OFFER_STEP) }))} className="h-11 rounded-[14px] bg-[#e9eef6] text-xl font-bold text-[#263750] shadow-[4px_4px_9px_#c8d0dc,-4px_-4px_9px_#ffffff] active:shadow-inner disabled:opacity-40 dark:bg-[#34465e] dark:text-white dark:shadow-[4px_4px_9px_#172334,-4px_-4px_9px_#354a64]">+</button>
       </div>
       <div className="mt-2">
-        <button disabled={busy === r.id} onClick={() => respond(r.id, "counter", counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category)))} className="w-full rounded-[14px] bg-[#ff6846] px-3 py-2.5 font-semibold text-white shadow-[5px_5px_11px_#c5cedb,-5px_-5px_11px_#ffffff] dark:shadow-[5px_5px_11px_#172334,-5px_-5px_11px_#354a64] transition active:scale-[.99] disabled:opacity-50">Send counteroffer</button>
+        <button disabled={busy === r.id} onClick={() => respond(r.id, "counter", counter[r.id] ?? clampOffer(Number(r.passenger_offer), minimumOffer(r.ride_category, r.minimum_offer_fare)))} className="w-full rounded-[14px] bg-[#ff6846] px-3 py-2.5 font-semibold text-white shadow-[5px_5px_11px_#c5cedb,-5px_-5px_11px_#ffffff] dark:shadow-[5px_5px_11px_#172334,-5px_-5px_11px_#354a64] transition active:scale-[.99] disabled:opacity-50">Send counteroffer</button>
       </div></> : null}
     </div>)}
     {error && <p role="alert" className="mt-2 text-xs text-red-500">{error}</p>}

@@ -146,6 +146,9 @@ export default function BookingTestPage() {
   const [pickupDistanceKm, setPickupDistanceKm] = useState<number | null>(null);
 
   const [fareQuoteToken, setFareQuoteToken] = useState("");
+  const [minimumOfferFare, setMinimumOfferFare] = useState(0);
+  const [pickupAllowanceMax, setPickupAllowanceMax] = useState(0);
+  const [approvedPickupAllowance, setApprovedPickupAllowance] = useState(0);
 
   const [fareError, setFareError] = useState("");
 
@@ -265,6 +268,7 @@ export default function BookingTestPage() {
 
         const params = new URLSearchParams({
           supports_giveaway: "1",
+          supports_pickup_allowance: "1",
           promo_code: promoCode.trim(),
           ride_type: rideType,
 
@@ -402,6 +406,9 @@ if (rideType === "scheduled") {
             ? null
             : Number(data.pickup_distance_km),
         );
+        setMinimumOfferFare(Number(data.minimum_offer_fare || 0));
+        setPickupAllowanceMax(Number(data.pickup_allowance_max || 0));
+        setApprovedPickupAllowance(0);
         setFareQuoteToken(quoteToken);
       } catch (error) {
         // An online driver may have stale GPS; treat this as unavailable,
@@ -1274,6 +1281,7 @@ if (rideType === "scheduled") {
           fare_amount: numericFare,
 
           fare_quote_token: fareQuoteToken,
+          pickup_allowance_max: rideType === "now" ? Math.min(approvedPickupAllowance, pickupAllowanceMax) : 0,
           ...(multiStopEnabled && intermediateStops.length
             ? { stops: intermediateStops }
             : {}),
@@ -2011,6 +2019,8 @@ if (rideType === "scheduled") {
   stops={multiStopEnabled ? intermediateStops : undefined}
   passengerCount={xlEnabled ? passengerCount : undefined}
   suggestedFare={Number(fare) || 0}
+  minimumOfferFare={minimumOfferFare}
+  pickupAllowanceMax={pickupAllowanceMax}
   loyaltyDiscount={loyaltyDiscount}
   quoteToken={
     calculatingFare || !scheduledTimeIsValid || (rideType === "now" && xlEnabled && availabilityStatus !== "available")
@@ -2025,6 +2035,14 @@ if (rideType === "scheduled") {
               </section>
             )}
 
+            {rideType === "now" && fareQuoteToken && !calculatingFare && pickupAllowanceMax > 0 && (
+              <label className="mt-3 block rounded-xl p-3 text-xs">Optional pickup allowance (standard booking)
+                <select className="ml-2 rounded-lg p-2 text-slate-900" value={approvedPickupAllowance} onChange={e => setApprovedPickupAllowance(Number(e.target.value))}>
+                  {[0,10,20,30,40].filter(v => v <= pickupAllowanceMax).map(v => <option key={v} value={v}>Up to R{v}</option>)}
+                </select>
+                <span className="mt-1 block">Maximum payment R{Math.max(0, Number(fare) - totalRideDiscount) + approvedPickupAllowance}</span>
+              </label>
+            )}
             {/* REQUEST / AVAILABILITY */}
 
             {rideType === "now" &&
@@ -2127,7 +2145,7 @@ if (rideType === "scheduled") {
                         ? `${formattedTravelDate} at ${pickupTime} · Total R${Math.max(0, Number(fare) - totalRideDiscount)}`
                         : `${formattedTravelDate} at ${pickupTime} · Fare unavailable`
                       : fare
-                        ? `Estimated fare R${Math.max(0, Number(fare) - totalRideDiscount)}`
+                        ? `Maximum fare R${Math.max(0, Number(fare) - totalRideDiscount) + approvedPickupAllowance}`
                         : "Choose your route first"}
                 </p>)}
                   {fare && fareQuoteToken && !calculatingFare && totalRideDiscount > 0 && (
