@@ -1163,7 +1163,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
       if (r.status === 409 && response === "accept" && data.pickup_allowance != null && data.final_fare != null) {
         const extra = Number(data.pickup_allowance);
         if ([0,10,20,30,40].includes(extra) && extra <= Number(routeRequest.pickup_allowance_max || 0) && Number(data.final_fare) === fare + extra) {
-          if (!window.confirm(`Pickup: ${data.pickup_distance_km} km / ${data.pickup_eta_minutes} min.\nPickup allowance: R${extra}\nTotal earnings: R${fare + extra}\nAccept this fare?`)) return;
+          if (!window.confirm(`Pickup: ${data.pickup_distance_km} km.\nPickup allowance: R${extra}\nTotal earnings: R${fare + extra}\nAccept this fare?`)) return;
           r = await send(extra); data = await r.json();
         }
       }
@@ -1249,11 +1249,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
           ? `${Number(r.pickup_distance_km).toFixed(1)} km`
           : "Unavailable"}
       </p>
-      <p className="mt-1 text-[11px] text-slate-300">
-        {r.pickup_duration_min != null
-          ? `${r.pickup_duration_min} min away`
-          : "ETA unavailable"}
-      </p>
+
     </div>
 
     <div className="border-l border-white/15 pl-3">
@@ -1265,11 +1261,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
           ? `${Number(r.distance_km).toFixed(1)} km`
           : "Unavailable"}
       </p>
-      <p className="mt-1 text-[11px] text-slate-300">
-        {r.trip_duration_min != null
-          ? `${r.trip_duration_min} min drive`
-          : "ETA unavailable"}
-      </p>
+
     </div>
   </div>
 </div>
@@ -1314,16 +1306,7 @@ export function DriverRegionalOffers({ isAvailable }: { isAvailable: boolean }) 
         : "Unavailable"}
     </span>
   </div>
-  <div className="mt-1 flex items-center justify-between gap-2">
-    <span className="text-[10px] opacity-70">
-      Estimated driving time
-    </span>
-    <span className="text-[11px] font-bold">
-      {r.total_duration_min != null
-        ? `${r.total_duration_min} min`
-        : "Unavailable"}
-    </span>
-  </div>
+
   {r.scheduled_pickup_at && (
     <p className="mt-2 text-[10px] opacity-60">
       Pickup estimate based on your current location.

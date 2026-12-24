@@ -1218,22 +1218,19 @@ function routeXDistanceKm(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-function calculateRouteXPickupAllowance(durationMinutes) {
+function calculateRouteXPickupAllowance(distanceKm) {
   if (
-    durationMinutes == null ||
-    !Number.isFinite(Number(durationMinutes)) ||
-    Number(durationMinutes) < 0
-  ) {
-    return null;
-  }
+    distanceKm == null ||
+    !Number.isFinite(Number(distanceKm)) ||
+    Number(distanceKm) < 0
+  ) return null;
 
-  const minutes = Number(durationMinutes);
+  const km = Number(distanceKm);
 
-  if (minutes <= 5) return 0;
-  if (minutes <= 10) return 10;
-  if (minutes <= 15) return 20;
-  if (minutes <= 20) return 30;
-
+  if (km <= 2) return 0;
+  if (km <= 4) return 10;
+  if (km <= 6) return 20;
+  if (km <= 8) return 30;
   return 40;
 }
 
@@ -1374,7 +1371,7 @@ async function getRouteXDriverPickupEstimate(
     const durationMinutes = route.duration / 60;
 
     const allowance =
-      calculateRouteXPickupAllowance(durationMinutes);
+      calculateRouteXPickupAllowance(route.distance / 1000);
 
     if (allowance === null) return null;
 

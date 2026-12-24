@@ -792,10 +792,10 @@ const sendAcceptance = (allowance?: number) => fetch(
 
       let response = await sendAcceptance();
       let data = await response.json();
-      if (response.status === 409 && data.pickup_allowance != null && data.pickup_eta_minutes != null) {
+      if (response.status === 409 && data.pickup_allowance != null && data.pickup_distance_km != null) {
         const extra = Number(data.pickup_allowance);
         if ([0,10,20,30,40].includes(extra)) {
-          if (!window.confirm(`Pickup: ${data.pickup_distance_km} km / ${data.pickup_eta_minutes} min.\nPickup allowance: R${extra}\nTotal earnings: R${Number(ride.fare_amount) + extra}\nAccept this fare?`)) return;
+          if (!window.confirm(`Pickup: ${data.pickup_distance_km} km.\nPickup allowance: R${extra}\nTotal earnings: R${Number(ride.fare_amount) + extra}\nAccept this fare?`)) return;
           response = await sendAcceptance(extra); data = await response.json();
         }
       }
@@ -1343,10 +1343,10 @@ const response = await fetch(
                       <PassengerInfo ride={ride} />
 <div className="mt-3 rounded-[16px] bg-[#263750] p-3 text-white text-xs">
                         <div className="grid grid-cols-2 gap-3">
-                          <div><p className="text-white/70">Pickup from current location</p><strong>{ride.pickup_distance_km == null ? "Unavailable" : `${ride.pickup_distance_km} km / ${ride.pickup_duration_min} min`}</strong></div>
-                          <div><p className="text-white/70">Passenger journey</p><strong>{ride.distance_km == null ? "Unavailable" : `${ride.distance_km} km / ${ride.trip_duration_min} min`}</strong></div>
+                          <div><p className="text-white/70">Pickup from current location</p><strong>{ride.pickup_distance_km == null ? "Unavailable" : `${ride.pickup_distance_km} km`}</strong></div>
+                          <div><p className="text-white/70">Passenger journey</p><strong>{ride.distance_km == null ? "Unavailable" : `${ride.distance_km} km`}</strong></div>
                         </div>
-                        <p className="mt-2">Total driving: {ride.total_duration_min == null ? "Unavailable" : `${ride.total_distance_km} km / ${ride.total_duration_min} min`}</p>
+                        <p className="mt-2">Total driving distance: {ride.total_distance_km == null ? "Unavailable" : `${ride.total_distance_km} km`}</p>
                         {Number(ride.pickup_allowance_max || 0) > 0 && <p className="mt-2">{ride.estimated_pickup_allowance == null ? "Pickup allowance unavailable" : !ride.pickup_allowance_within_cap ? "Pickup exceeds passenger approval" : `Estimated allowance R${ride.estimated_pickup_allowance} | Total R${Number(ride.fare_amount) + Number(ride.estimated_pickup_allowance)}`}</p>}
                       </div>
 
@@ -2122,10 +2122,10 @@ className="flex min-h-[52px] items-center justify-center gap-3 rounded-[18px] bg
                       <PassengerInfo ride={ride} />
 <div className="mt-3 rounded-[16px] bg-[#263750] p-3 text-white text-xs">
                         <div className="grid grid-cols-2 gap-3">
-                          <div><p className="text-white/70">Pickup from current location</p><strong>{ride.pickup_distance_km == null ? "Unavailable" : `${ride.pickup_distance_km} km / ${ride.pickup_duration_min} min`}</strong></div>
-                          <div><p className="text-white/70">Passenger journey</p><strong>{ride.distance_km == null ? "Unavailable" : `${ride.distance_km} km / ${ride.trip_duration_min} min`}</strong></div>
+                          <div><p className="text-white/70">Pickup from current location</p><strong>{ride.pickup_distance_km == null ? "Unavailable" : `${ride.pickup_distance_km} km`}</strong></div>
+                          <div><p className="text-white/70">Passenger journey</p><strong>{ride.distance_km == null ? "Unavailable" : `${ride.distance_km} km`}</strong></div>
                         </div>
-                        <p className="mt-2">Total driving: {ride.total_duration_min == null ? "Unavailable" : `${ride.total_distance_km} km / ${ride.total_duration_min} min`}</p>
+                        <p className="mt-2">Total driving distance: {ride.total_distance_km == null ? "Unavailable" : `${ride.total_distance_km} km`}</p>
                         {Number(ride.pickup_allowance_max || 0) > 0 && <p className="mt-2">{ride.estimated_pickup_allowance == null ? "Pickup allowance unavailable" : !ride.pickup_allowance_within_cap ? "Pickup exceeds passenger approval" : `Estimated allowance R${ride.estimated_pickup_allowance} | Total R${Number(ride.fare_amount) + Number(ride.estimated_pickup_allowance)}`}</p>}
                       </div>
 
