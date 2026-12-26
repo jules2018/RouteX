@@ -1455,7 +1455,7 @@ function routeXDistanceFare(distanceKm, passengerPricing = false) {
   return Math.ceil((160 + (distanceKm - 25) * 2) / 5) * 5;
 }
 // RouteX night fare pricing (South African time)
-function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false, progressiveRidePricing = false) {
+function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false, progressiveRidePricing = false, earlyMorningSurcharge = true) {
   const date = new Date(pickupDate);
 
   if (!Number.isFinite(date.getTime())) {
@@ -1484,7 +1484,7 @@ function calculateRouteXNightFare(baseFare, pickupDate, passengerPricing = false
   } else if (hour >= 20 && hour < 22) {
     percentage = passengerPricing ? 0.40 : 0.25;
     minimumSurcharge = 15;
-  } else if (passengerPricing && hour >= 5 && hour < 7) {
+  } else if (earlyMorningSurcharge && passengerPricing && hour >= 5 && hour < 7) {
     percentage = 0.20;
   }
 
@@ -9492,7 +9492,7 @@ async function calculatePackageDeliveryFare({
     passengerPricing: true,
     pickup_area, dropoff_area, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng,
   });
-  const nightPricing = calculateRouteXNightFare(Number(routeFare.fare), pickupAt, true);
+  const nightPricing = calculateRouteXNightFare(Number(routeFare.fare), pickupAt, true, false, false);
 
   // Driver availability is independent of delivery pricing.
   let driverAvailable = delivery_type === "scheduled";
