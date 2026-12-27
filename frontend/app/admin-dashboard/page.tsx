@@ -114,6 +114,13 @@ type Application = {
   license_plate: string;
   referral_code?: string | null;
 
+  residential_address?: string | null;
+  id_passport_number?: string | null;
+  operating_town?: string | null;
+  driver_terms_accepted_at?: string | null;
+  driver_terms_version?: string | null;
+  privacy_accepted_at?: string | null;
+  privacy_version?: string | null;
   vehicle_image?: string | null;
   profile_image?: string | null;
   created_at: string;
@@ -1109,70 +1116,227 @@ const loadBookings = useCallback(async () => {
         description="New driver applications will appear here as soon as they are submitted."
       />
     ) : (
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid items-start gap-5 xl:grid-cols-2">
         {items.map((application) => (
           <article
             key={application.id}
-            className="overflow-hidden rounded-[22px] border border-[#353942] bg-[#1e2127] shadow-sm"
+            className="overflow-hidden rounded-[26px] border border-white bg-[#edf3fa] text-slate-800 shadow-[7px_7px_16px_#d1dbe7,-7px_-7px_16px_#ffffff]"
           >
-            <div className="flex items-start justify-between gap-3 border-b border-white/10 p-5">
-              <div>
-                <h3 className="text-lg font-black text-white">
+            <div className="flex items-center gap-4 border-b border-slate-200/70 p-5">
+              <div className="h-16 w-16 shrink-0 overflow-hidden rounded-2xl bg-[#e1e9f3] shadow-inner">
+                {application.profile_image ? (
+                  <img
+                    src={application.profile_image}
+                    alt="Applicant profile"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full items-center justify-center text-xl font-bold text-slate-500">
+                    {application.full_name?.charAt(0)}
+                  </div>
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-800">
                   {application.full_name}
                 </h3>
-                <p className="mt-1 text-xs text-white/40">
+                <p className="mt-1 text-xs text-slate-500">
+                  Application #{application.id}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
                   {application.created_at
-                    ? `Applied ${new Date(application.created_at).toLocaleDateString("en-ZA")}`
-                    : "Driver application"}
+                    ? new Date(application.created_at).toLocaleDateString("en-ZA")
+                    : "Date not recorded"}
                 </p>
               </div>
-              <span className="rounded-full bg-[#ff754d]/10 px-3 py-1.5 text-[10px] font-black text-[#db5e38]">
+
+              <span className="rounded-full bg-amber-100 px-3 py-1.5 text-[10px] font-bold text-amber-700">
                 Pending
               </span>
             </div>
 
-            <div className="p-5">
-              {application.vehicle_image && (
-                <div className="mb-5 overflow-hidden rounded-2xl bg-slate-100">
-                  <img
-                    src={application.vehicle_image}
-                    alt={`${application.full_name} vehicle`}
-                    className="h-48 w-full object-cover"
-                  />
+            <div className="space-y-4 p-5">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-2xl bg-white/70 p-3">
+                  <p className="text-[10px] uppercase text-slate-400">Vehicle</p>
+                  <p className="mt-1 text-sm font-semibold">
+                    {application.vehicle_type || "Not provided"}
+                  </p>
                 </div>
-              )}
-
-              <div className="grid grid-cols-2 gap-5">
-                <Detail label="Phone" value={application.phone} />
-                <Detail label="Vehicle" value={application.vehicle_type} />
-                <Detail label="Colour" value={application.vehicle_color} />
-                <Detail
-                  label="Registration"
-                  value={application.license_plate}
-                />
-                {application.referral_code && (
-                  <Detail label="Referral" value={application.referral_code} />
-                )}
+                <div className="rounded-2xl bg-white/70 p-3">
+                  <p className="text-[10px] uppercase text-slate-400">Registration</p>
+                  <p className="mt-1 text-sm font-semibold">
+                    {application.license_plate || "Not provided"}
+                  </p>
+                </div>
               </div>
 
-              <div className="mt-6 flex flex-wrap gap-2">
+              <details className="rounded-2xl bg-white/60 p-4">
+                <summary className="cursor-pointer text-sm font-bold text-slate-700">
+                  View full application
+                </summary>
+
+                <div className="mt-5 space-y-5">
+                  <div>
+                    <h4 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
+                      Applicant photographs
+                    </h4>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {[
+                        { label: "Profile photo", src: application.profile_image },
+                        { label: "Vehicle photo", src: application.vehicle_image },
+                      ].map((photo) => (
+                        <div key={photo.label}>
+                          <p className="mb-2 text-xs font-semibold text-slate-600">
+                            {photo.label}
+                          </p>
+                          {photo.src ? (
+                            <a
+                              href={photo.src}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block overflow-hidden rounded-2xl bg-[#e1e9f3]"
+                            >
+                              <img
+                                src={photo.src}
+                                alt={photo.label}
+                                loading="lazy"
+                                className="h-52 w-full object-contain"
+                              />
+                              <p className="p-2 text-center text-[10px] text-slate-500">
+                                Open full-size photo
+                              </p>
+                            </a>
+                          ) : (
+                            <div className="flex h-32 items-center justify-center rounded-2xl bg-slate-100 text-xs text-slate-400">
+                              No photo submitted
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
+                      Application details
+                    </h4>
+                    <div className="grid grid-cols-2 gap-3">
+                      {[
+                        ["Full name", application.full_name],
+                        ["Phone", application.phone],
+                        ["ID / Passport", application.id_passport_number],
+                        ["Residential address", application.residential_address],
+                        ["Operating town", application.operating_town],
+                        ["Vehicle", application.vehicle_type],
+                        ["Colour", application.vehicle_color],
+                        ["Registration", application.license_plate],
+                        ["Referral", application.referral_code],
+                      ].map(([label, value]) => (
+                        <div key={label} className="min-w-0 rounded-xl bg-[#edf3fa] p-3">
+                          <p className="text-[10px] text-slate-500">{label}</p>
+                          <p className="mt-1 break-words text-sm font-semibold text-slate-800">
+                            {value || "Not provided"}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
+                      Agreements and consent
+                    </h4>
+
+                    <div className="space-y-3">
+                      {[
+                        {
+                          label: "Driver terms and conditions",
+                          accepted: application.driver_terms_accepted_at,
+                          version: application.driver_terms_version,
+                        },
+                        {
+                          label: "Privacy policy",
+                          accepted: application.privacy_accepted_at,
+                          version: application.privacy_version,
+                        },
+                      ].map((agreement) => (
+                        <div
+                          key={agreement.label}
+                          className="rounded-xl bg-[#edf3fa] p-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-bold text-slate-700">
+                              {agreement.label}
+                            </p>
+                            <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${
+                              agreement.accepted
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}>
+                              {agreement.accepted ? "Accepted" : "Not recorded"}
+                            </span>
+                          </div>
+
+                          <p className="mt-2 text-xs text-slate-500">
+                            {agreement.accepted
+                              ? new Date(agreement.accepted).toLocaleString("en-ZA", {
+                                  timeZone: "Africa/Johannesburg",
+                                })
+                              : "No acceptance date recorded"}
+                          </p>
+
+                          <p className="mt-1 text-xs text-slate-500">
+                            Version: {agreement.version || "Not recorded"}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <p className="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-800">
+                    Verify the applicant's identity, driver's licence, PrDP,
+                    vehicle documents and vehicle condition before approval.
+                  </p>
+                </div>
+              </details>
+
+              <a
+                href={`https://wa.me/${formatWhatsAppNumber(application.phone)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-center gap-2 rounded-xl bg-emerald-100 px-4 py-3 text-xs font-bold text-emerald-800"
+              >
+                <MessageCircle size={16} /> Contact on WhatsApp
+              </a>
+
+              <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   disabled={processingId !== null}
-                  onClick={() => void approveDriver(application)}
-                  className="rounded-xl bg-[#1e2127] px-5 py-3 text-xs font-black text-white hover:bg-[#30343c] disabled:opacity-50"
+                  onClick={() => {
+                    if (window.confirm(`Approve ${application.full_name} as a RouteX driver?`)) {
+                      void approveDriver(application);
+                    }
+                  }}
+                  className="rounded-xl bg-emerald-600 px-4 py-3 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  {processingId === application.id
-                    ? "Processing..."
-                    : "Approve driver"}
+                  {processingId === application.id ? "Processing..." : "Approve driver"}
                 </button>
+
                 <button
                   type="button"
                   disabled={processingId !== null}
-                  onClick={() => void rejectDriver(application)}
-                  className="rounded-xl border border-white/10 px-5 py-3 text-xs font-black text-white/80 hover:bg-white/10 disabled:opacity-50"
+                  onClick={() => {
+                    if (window.confirm(`Reject the application from ${application.full_name}?`)) {
+                      void rejectDriver(application);
+                    }
+                  }}
+                  className="rounded-xl bg-rose-100 px-4 py-3 text-xs font-bold text-rose-700 hover:bg-rose-200 disabled:opacity-50"
                 >
-                  Reject
+                  Reject application
                 </button>
               </div>
             </div>
@@ -1180,7 +1344,6 @@ const loadBookings = useCallback(async () => {
         ))}
       </div>
     );
-
   const passengerCards = (items: Passenger[]) =>
     items.length === 0 ? (
       <EmptyPanel
