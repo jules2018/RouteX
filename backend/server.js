@@ -1868,7 +1868,13 @@ function authenticateRouteXMultiStopBooking(req, res, next) {
 
 
 async function notifyDriverOpportunity(kind, entityId, scheduledFare = false) {
-  if (process.env.ROUTEX_PUSH_ENABLED !== "true") return;
+  const pushEnabled = process.env.ROUTEX_PUSH_ENABLED === "true";
+  const whatsappEnabled =
+    kind === "fare" &&
+    Boolean(process.env.WHATSAPP_ACCESS_TOKEN) &&
+    Boolean(process.env.WHATSAPP_PHONE_NUMBER_ID);
+
+  if (!pushEnabled && !whatsappEnabled) return;
 
   try {
     const isFare = kind === "fare";
@@ -1919,10 +1925,20 @@ async function notifyDriverOpportunity(kind, entityId, scheduledFare = false) {
       `;
 
     const result = await pool.query(`
-      SELECT d.id
+      SELECT d.id, d.phone, d.status, d.is_online,
+        ${isFare
+          ? "r.pickup_address, r.dropoff_address, r.passenger_offer,"
+          : ""}
+        EXISTS (
+          SELECT 1
+          FROM public.routex_push_devices device
+          WHERE device.driver_id = d.id
+            AND device.enabled = true
+            AND device.last_seen_at > NOW() - INTERVAL '7 days'
+        ) AS has_push_device
       FROM public.drivers d
       JOIN ${source} r ON r.id = $1
-      WHERE d.status IN ('Available', 'Offline')
+      WHERE d.role = 'driver' AND d.status IN ('Available', 'Offline')
         AND NOT EXISTS (
           SELECT 1 FROM public.trip_bookings tb
           WHERE tb.assigned_driver_id = d.id
@@ -1933,18 +1949,12 @@ async function notifyDriverOpportunity(kind, entityId, scheduledFare = false) {
           WHERE pd.driver_id = d.id
             AND pd.status IN ('accepted', 'collected', 'in_transit')
         )
-        AND EXISTS (
-          SELECT 1 FROM public.routex_push_devices device
-          WHERE device.driver_id = d.id
-            AND device.enabled = true
-            AND device.last_seen_at > NOW() - INTERVAL '7 days'
-        )
         ${conditions}
     `, [entityId]);
 
     for (let i = 0; i < result.rows.length; i += 10) {
       await Promise.allSettled(
-        result.rows.slice(i, i + 10).map(driver =>
+        result.rows.slice(i, i + 10).filter(driver => pushEnabled && driver.has_push_device).map(driver =>
           sendAccountPush({
             role: "driver",
             accountId: driver.id,
@@ -1958,6 +1968,34 @@ async function notifyDriverOpportunity(kind, entityId, scheduledFare = false) {
           })
         )
       );
+    }
+
+    if (whatsappEnabled) {
+      const whatsappDrivers = result.rows.filter(driver =>
+        driver.status === "Available" &&
+        driver.is_online === true &&
+        driver.phone
+      );
+
+      console.log(
+        "FARE WHATSAPP ALERTS:",
+        entityId,
+        "eligible drivers:",
+        whatsappDrivers.length
+      );
+
+      for (let i = 0; i < whatsappDrivers.length; i += 10) {
+        await Promise.allSettled(
+          whatsappDrivers.slice(i, i + 10).map(driver =>
+            sendWhatsAppBookingAlert(
+              driver.phone,
+              driver.pickup_address,
+              driver.dropoff_address,
+              Number(driver.passenger_offer).toFixed(2)
+            )
+          )
+        );
+      }
     }
   } catch (error) {
     console.error("OPPORTUNITY PUSH ERROR:", error.code || "delivery_failed");
