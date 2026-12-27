@@ -83,8 +83,48 @@ async function sendAccountPush({
 
     let sent = 0;
 
-    for (let i = 0; i < result.rows.length; i += 500) {
-      const devices = result.rows.slice(i, i + 500);
+    const isBookingAlert =
+      role === "driver" &&
+      ["new_fare_request", "new_delivery"].includes(type);
+
+    const bookingDevices = result.rows.filter(device => {
+      return isBookingAlert &&
+        String(device.app_version || "").trim() === "20.15";
+    });
+
+    const bookingDeviceIds = new Set(
+      bookingDevices.map(device => device.id)
+    );
+
+    const standardDevices = result.rows.filter(
+      device => !bookingDeviceIds.has(device.id)
+    );
+
+    const batches = [];
+
+    for (const group of [
+      {
+        devices: bookingDevices,
+        channelId: "routex_booking_alerts",
+        sound: "routex_booking"
+      },
+      {
+        devices: standardDevices,
+        channelId: "routex_updates",
+        sound: "default"
+      }
+    ]) {
+      for (let i = 0; i < group.devices.length; i += 500) {
+        batches.push({
+          devices: group.devices.slice(i, i + 500),
+          channelId: group.channelId,
+          sound: group.sound
+        });
+      }
+    }
+
+    for (const batch of batches) {
+      const { devices, channelId, sound } = batch;
 
       const response = await messaging.sendEachForMulticast({
         tokens: devices.map(device => device.device_token),
@@ -105,8 +145,8 @@ async function sendAccountPush({
           priority: "high",
           ttl: 120000,
           notification: {
-            channelId: "routex_updates",
-            sound: "default",
+            channelId: channelId,
+            sound: sound,
             visibility: "private"
           }
         }
