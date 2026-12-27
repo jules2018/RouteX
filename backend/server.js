@@ -293,6 +293,9 @@ app.post("/whatsapp-webhook", (req, res) => {
     const entries = req.body?.entry || [];
 
     for (const entry of entries) {
+      if (req.body?.object === "whatsapp_business_account") {
+        console.log("WHATSAPP BUSINESS ACCOUNT ID:", entry.id);
+      }
       const changes = entry.changes || [];
 
       for (const change of changes) {
