@@ -187,6 +187,9 @@ async function sendWhatsAppDriverApproved(phone, driverName, setupLink) {
   }
 }
 const app = express();
+
+
+
 // Trust Render's reverse proxy for accurate client IP handling
 app.set("trust proxy", 1);
 const supabase = createClient(
@@ -230,6 +233,36 @@ app.use(
   })
 );
 app.use(express.json());
+
+app.get("/vehicle-illustrations", async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        vehicle_model,
+        vehicle_color,
+        asset_key,
+        model_aliases,
+        profile_image_url,
+        tracking_image_url,
+        updated_at
+      FROM public.routex_vehicle_illustrations
+      WHERE is_active = true
+      ORDER BY vehicle_model, vehicle_color
+    `);
+
+    res.set("Cache-Control", "public, max-age=300");
+
+    return res.json({
+      illustrations: result.rows
+    });
+  } catch (error) {
+    console.error("VEHICLE LIBRARY ERROR:", error.message);
+
+    return res.status(500).json({
+      error: "Vehicle illustrations unavailable"
+    });
+  }
+});
 function authenticateDriver(req, res, next) {
   const authHeader = req.headers.authorization || "";
 
