@@ -3676,6 +3676,8 @@ function requireRouteXAdmin(req, res, next) {
 // Must appear before the first /admin route. Protects GET, POST and future admin routes.
 app.use("/admin", requireRouteXAdmin);
 
+require("./vehicleLibrary")(app, pool, supabase);
+
 const registerDriverMembershipRoutes = require("./driverMembership");
 
 const registerMonthlyTransportAccessRoutes = require("./monthlyTransportAccess");
