@@ -89,7 +89,7 @@ async function sendAccountPush({
 
     const bookingDevices = result.rows.filter(device => {
       return isBookingAlert &&
-        String(device.app_version || "").trim() === "20.15";
+        ["20.15", "20.16"].includes(String(device.app_version || "").trim());
     });
 
     const bookingDeviceIds = new Set(
