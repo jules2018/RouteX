@@ -1693,6 +1693,48 @@ export default function TownConnectDriver() {
     </div>
   </div>
 
+  <div className="mb-3 flex items-center gap-3 rounded-xl
+    bg-[#e9edf5] p-2
+    shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff]
+    dark:bg-[#303640]
+    dark:shadow-[3px_3px_7px_#171b22,-3px_-3px_7px_#414956]">
+
+    {(() => {
+      const passenger = item as typeof item & {
+        passenger_name?: string;
+        passenger_photo?: string | null;
+      };
+
+      return (
+        <>
+          {passenger.passenger_photo ? (
+            <img
+              src={passenger.passenger_photo}
+              alt="Passenger"
+              className="h-10 w-10 shrink-0 rounded-full object-cover"
+            />
+          ) : (
+            <div className="flex h-10 w-10 shrink-0 items-center
+              justify-center rounded-full bg-[#263750]
+              text-sm font-bold text-white">
+              {(passenger.passenger_name || "P")
+                .trim().charAt(0).toUpperCase()}
+            </div>
+          )}
+
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold">
+              {passenger.passenger_name || "Passenger"}
+            </p>
+            <p className="text-[10px] opacity-60">
+              Transport requested
+            </p>
+          </div>
+        </>
+      );
+    })()}
+  </div>
+
   <div className="border-t border-[#cbd3df] pt-3 dark:border-[#414956]">
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
       <div className="flex items-center gap-2">

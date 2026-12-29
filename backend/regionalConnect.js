@@ -2607,6 +2607,8 @@ module.exports = function registerRegionalConnect(
       const result = await pool.query(`
         SELECT
           w.id AS request_id,
+          p.full_name AS passenger_name,
+          p.profile_image AS passenger_photo,
           w.route_id,
           r.origin_town,
           r.destination_town,
@@ -2620,6 +2622,8 @@ module.exports = function registerRegionalConnect(
           w.luggage_count,
           w.created_at
         FROM public.routex_regional_waitlist w
+        JOIN public.passengers p
+          ON p.id = w.passenger_id
         JOIN public.routex_regional_routes r
           ON r.id = w.route_id
         JOIN public.routex_regional_drivers rd
