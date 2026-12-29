@@ -549,36 +549,103 @@ export default function TownConnectPassenger({
 
     setLocating(true);
     setError("");
-    setNotice("");
+    setNotice("Finding your most accurate location...");
 
     try {
       const position = await new Promise<GeolocationPosition>(
         (resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(
-            resolve,
-            reject,
-            {
-              enableHighAccuracy: true,
-              timeout: 25000,
-              maximumAge: 0
+          let best: GeolocationPosition | null = null;
+          let watchId: number | null = null;
+          let finished = false;
+
+          const finish = (error?: Error) => {
+            if (finished) return;
+            finished = true;
+
+            clearTimeout(timer);
+
+            if (watchId !== null) {
+              navigator.geolocation.clearWatch(watchId);
             }
-          );
+
+            if (error) {
+              reject(error);
+            } else if (best) {
+              resolve(best);
+            } else {
+              reject(new Error(
+                "Could not detect your location. Check location permissions or enter your address manually."
+              ));
+            }
+          };
+
+          const timer = window.setTimeout(() => finish(), 25000);
+
+          try {
+            watchId = navigator.geolocation.watchPosition(
+              current => {
+                if (finished) return;
+
+                const { latitude, longitude, accuracy } = current.coords;
+
+                if (
+                  !Number.isFinite(latitude) ||
+                  !Number.isFinite(longitude) ||
+                  !Number.isFinite(accuracy) ||
+                  accuracy <= 0 ||
+                  Math.abs(latitude) > 90 ||
+                  Math.abs(longitude) > 180
+                ) return;
+
+                if (!best || accuracy < best.coords.accuracy) {
+                  best = current;
+
+                  setNotice(
+                    `Finding your location... Accuracy: approximately ${Math.round(accuracy)} m`
+                  );
+                }
+
+                // Stop early when a good GPS reading is obtained.
+                if (accuracy <= 30) {
+                  finish();
+                }
+              },
+              error => {
+                if (error.code === 1) {
+                  finish(new Error(
+                    "Location permission is disabled. Allow precise location in your phone and browser settings."
+                  ));
+                }
+              },
+              {
+                enableHighAccuracy: true,
+                timeout: 25000,
+                maximumAge: 0
+              }
+            );
+
+            if (finished && watchId !== null) {
+              navigator.geolocation.clearWatch(watchId);
+            }
+          } catch {
+            finish(new Error("Unable to access location services."));
+          }
         }
       );
 
-      if (!Number.isFinite(position.coords.accuracy) ||
-          position.coords.accuracy > 100) {
-        throw new Error(
-          "Your GPS location is not accurate enough. Enable precise location, move near a window or outdoors, and try again."
-        );
-      }
-
       const lat = position.coords.latitude;
       const lng = position.coords.longitude;
+      const accuracy = Math.round(position.coords.accuracy);
+      const reliable = position.coords.accuracy <= 100;
+
+      setNotice("Checking your pickup address...");
 
       const response = await fetch(
         `${apiUrl}/addresses/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
-        { cache: "no-store" }
+        {
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000)
+        }
       );
 
       const data = await response.json();
@@ -589,26 +656,41 @@ export default function TownConnectPassenger({
         data.address.trim().length < 3 ||
         data.address === "Current Location"
       ) {
-        throw new Error("Could not identify your address. Please enter it manually.");
+        throw new Error(
+          "Could not identify your address. Please enter it manually."
+        );
       }
 
       const address = data.address.trim().slice(0, 500);
 
-      if (!window.confirm(
-        `Detected pickup address:\n\n${address}\n\nGPS accuracy: approximately ${Math.round(position.coords.accuracy)} metres.\n\nIs this your correct pickup location?`
-      )) {
-        setNotice("Location not applied. Try again or enter your pickup address manually.");
+      const message = reliable
+        ? `Detected pickup address:\n\n${address}\n\nGPS accuracy: approximately ${accuracy} metres.\n\nIs this your correct pickup location?`
+        : `Approximate pickup address:\n\n${address}\n\nGPS accuracy: approximately ${accuracy} metres.\n\nYour GPS reading is imprecise. Use this address as a starting point and correct it if necessary?\n\nInaccurate GPS coordinates will not be saved.`;
+
+      if (!window.confirm(message)) {
+        setNotice(
+          "Location not applied. Try again or enter your pickup address manually."
+        );
         return;
       }
 
       resetSearch();
       setPickup(address);
-      setPickupGps({ lat, lng });
-      setNotice("Pickup address and GPS location saved.");
+      setPickupGps(reliable ? { lat, lng } : null);
+
+      setNotice(
+        reliable
+          ? "Pickup address and GPS location saved."
+          : "Approximate address added. Please check and correct your street address before booking."
+      );
+
     } catch (e) {
-      setError(e instanceof Error
-        ? e.message
-        : "Could not detect your location. Enable precise location or enter your address manually.");
+      setNotice("");
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Could not detect your location. Please enter your pickup address manually."
+      );
     } finally {
       setLocating(false);
     }
