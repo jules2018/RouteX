@@ -230,6 +230,69 @@ module.exports = function registerRegionalConnect(
       try {
         await client.query("BEGIN");
 
+        const editId = req.body?.edit_departure_id;
+        let editing = null;
+
+        if (editId != null) {
+          if (!validId(editId)) {
+            regionalError("Invalid departure.");
+          }
+
+          await client.query(`
+            SELECT id FROM public.drivers
+            WHERE id = $1 AND role = 'driver'
+            FOR UPDATE
+          `, [req.authenticatedDriverId]);
+
+          const existing = await client.query(`
+            SELECT *
+            FROM public.routex_regional_departures
+            WHERE id = $1
+              AND driver_id = $2
+              AND is_test = false
+            FOR UPDATE
+          `, [editId, req.authenticatedDriverId]);
+
+          editing = existing.rows[0];
+
+          if (!editing ||
+              editing.status !== "published" ||
+              new Date(editing.departure_at).getTime() <= Date.now()) {
+            regionalError("This departure cannot be edited.");
+          }
+
+          const reservations = await client.query(`
+            SELECT id
+            FROM public.routex_regional_reservations
+            WHERE departure_id = $1
+            LIMIT 1
+          `, [editId]);
+
+          if (reservations.rowCount) {
+            regionalError("This departure has reservation history and cannot be edited.");
+          }
+
+          const linked = await client.query(`
+            SELECT id
+            FROM public.routex_regional_departures
+            WHERE outbound_departure_id = $1
+              AND status <> 'cancelled'
+            LIMIT 1
+          `, [editId]);
+
+          if (editing.outbound_departure_id || linked.rowCount) {
+            regionalError("Linked return journeys cannot be edited.");
+          }
+
+          // Temporarily exclude the old departure from overlap validation.
+          // This is invisible outside the transaction.
+          await client.query(`
+            UPDATE public.routex_regional_departures
+            SET status = 'cancelled'
+            WHERE id = $1
+          `, [editId]);
+        }
+
         const published = await client.query(`
           SELECT *
           FROM public.routex_publish_regional_departure(
@@ -270,6 +333,58 @@ module.exports = function registerRegionalConnect(
           luggage_policy,
           luggage_notes.trim()
         ]);
+
+        if (editing) {
+          const replacement = result.rows[0];
+
+          // Preserve the original departure ID.
+          await client.query(`
+            DELETE FROM public.routex_regional_departures
+            WHERE id = $1
+          `, [replacement.id]);
+
+          const edited = await client.query(`
+            UPDATE public.routex_regional_departures
+            SET route_id = $2,
+                departure_at = $3,
+                estimated_arrival_at = $4,
+                seats_offered = $5,
+                minimum_passengers = $6,
+                pickup_point = $7,
+                dropoff_point = $8,
+                private_booking_allowed = $9,
+                luggage_policy = $10,
+                luggage_notes = $11,
+                vehicle_category = $12,
+                vehicle_capacity = $13,
+                seat_fare = $14,
+                private_fare = $15,
+                confirmation_deadline_at =
+                  $3::timestamptz - interval '1 hour',
+                status = 'published',
+                updated_at = now()
+            WHERE id = $1
+            RETURNING *
+          `, [
+            editing.id,
+            replacement.route_id,
+            replacement.departure_at,
+            replacement.estimated_arrival_at,
+            replacement.seats_offered,
+            replacement.minimum_passengers,
+            replacement.pickup_point,
+            replacement.dropoff_point,
+            replacement.private_booking_allowed,
+            replacement.luggage_policy,
+            replacement.luggage_notes,
+            replacement.vehicle_category,
+            replacement.vehicle_capacity,
+            replacement.seat_fare,
+            replacement.private_fare
+          ]);
+
+          result.rows[0] = edited.rows[0];
+        }
 
         await client.query("COMMIT");
 

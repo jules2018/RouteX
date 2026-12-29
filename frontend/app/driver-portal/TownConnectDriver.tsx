@@ -86,6 +86,7 @@ export default function TownConnectDriver() {
   }, [confirmation]);
 
   const [returnFrom, setReturnFrom] = useState<any>(null);
+  const [editingDeparture, setEditingDeparture] = useState<any>(null);
 
   const route = routes.find(r => String(r.route_id) === direction);
   const capacity = Math.min(6, Math.max(0, Number(route?.maximum_seats || 0)));
@@ -561,7 +562,7 @@ export default function TownConnectDriver() {
       return;
     }
 
-    setReturnFrom(null);
+    setReturnFrom(null); setEditingDeparture(null);
     setDirection(String(item.route_id));
     setDeparture(plannedTime);
     setSeats(max);
@@ -605,6 +606,123 @@ export default function TownConnectDriver() {
     (total, d) => total + Number(d.occupied_seats || 0), 0
   );
 
+  const prepareEdit = (d: any) => {
+    if (acting || publishing || d.status !== "published" ||
+        Number(d.occupied_seats) !== 0) return;
+
+    setReturnFrom(null);
+    setEditingDeparture(d);
+    setDirection(String(d.route_id));
+    setDeparture(new Date(d.departure_at).getTime());
+    setSeats(Number(d.seats_offered));
+    setMinimum(Number(d.minimum_passengers));
+    setLuggage(d.luggage_policy || "limited");
+    setPrivateAllowed(Boolean(d.private_booking_allowed));
+    setError("");
+    setNotice("");
+    setTab("publish");
+    window.scrollTo({top: 0, behavior: "smooth"});
+  };
+
+  const cancelDeparture = async (d: any) => {
+    if (actionLock.current || publishingLock.current ||
+        departuresLoading) return;
+
+    const options = d.status === "confirmed"
+      ? [
+          ["vehicle_breakdown", "Vehicle breakdown"],
+          ["emergency", "Emergency"]
+        ]
+      : [
+          ["insufficient_passengers", "Insufficient passengers"],
+          ["vehicle_breakdown", "Vehicle breakdown"],
+          ["emergency", "Emergency"],
+          ["other", "Other reason"]
+        ];
+
+    const choice = window.prompt(
+      "Select cancellation reason:\n\n" +
+      options.map((x, i) => `${i + 1}. ${x[1]}`).join("\n")
+    );
+
+    if (choice === null) return;
+
+    const selected = options[Number(choice) - 1];
+
+    if (!selected) {
+      setDeparturesError("Please select a valid cancellation reason.");
+      return;
+    }
+
+    const reason = window.prompt(
+      "Cancellation reason:", selected[1]
+    )?.trim();
+
+    if (!reason) return;
+
+    if (reason.length > 500) {
+      setDeparturesError("Cancellation reason is too long.");
+      return;
+    }
+
+    setConfirmation({
+      title: "Cancel departure?",
+      message: "This departure will no longer be available. Any affected passengers will be notified.",
+      label: "Cancel departure",
+      positive: false,
+      run: () => {
+        void (async () => {
+          if (actionLock.current || publishingLock.current) return;
+
+          actionLock.current = true;
+          setActing(true);
+          setDeparturesError("");
+          setNotice("");
+
+          try {
+            if (!preview) {
+              await regionalApi(
+                `/driver/departures/${d.id}/cancel`,
+                {category: selected[0], reason}
+              );
+            }
+
+            setDepartures(current => current.map(x =>
+              String(x.id) === String(d.id)
+                ? {...x, status: "cancelled", available_seats: 0, occupied_seats: 0}
+                : x
+            ));
+
+            setReservations(current => ({
+              ...current,
+              [String(d.id)]: (current[String(d.id)] || []).map(p =>
+                ["reserved", "confirmed"].includes(p.status)
+                  ? {...p, status: "cancelled"}
+                  : p
+              )
+            }));
+
+            setNotice("Departure cancelled successfully.");
+
+            if (!preview) {
+              try {
+                await loadDepartures();
+              } catch {
+                setNotice("Departure cancelled. Refresh to update your list.");
+              }
+            }
+          } catch (e) {
+            setDeparturesError(e instanceof Error
+              ? e.message : "Unable to cancel departure.");
+          } finally {
+            actionLock.current = false;
+            setActing(false);
+          }
+        })();
+      }
+    });
+  };
+
   const publishDeparture = async () => {
     if (publishingLock.current || loadingRoutes || !route) return;
 
@@ -629,6 +747,9 @@ export default function TownConnectDriver() {
 
     try {
       const payload = {
+        ...(editingDeparture
+          ? {edit_departure_id: editingDeparture.id}
+          : {}),
         route_id: Number(route.route_id),
         departure_at: new Date(departure).toISOString(),
         estimated_arrival_at: new Date(departure + 120 * 60000).toISOString(),
@@ -640,6 +761,22 @@ export default function TownConnectDriver() {
         luggage_policy: luggage,
         luggage_notes: ""
       };
+
+      if (preview && editingDeparture) {
+        setDepartures(current => current.map(x =>
+          String(x.id) === String(editingDeparture.id)
+            ? {...x, ...payload,
+                origin_town: route.origin_town,
+                destination_town: route.destination_town,
+                seat_fare: seatFare,
+                available_seats: seats}
+            : x
+        ));
+        setEditingDeparture(null);
+        setNotice("Preview departure updated.");
+        setTab("departures");
+        return;
+      }
 
       if (preview) {
         setDepartures(current => [{
@@ -654,7 +791,7 @@ export default function TownConnectDriver() {
           status: "published"
         }, ...current]);
 
-        setReturnFrom(null);
+        setReturnFrom(null); setEditingDeparture(null);
         setNotice("Preview successful. No live departure was created.");
         setTab("departures");
         return;
@@ -678,8 +815,8 @@ export default function TownConnectDriver() {
         throw new Error(result.error || "Unable to publish departure.");
       }
 
-      setReturnFrom(null);
-      setNotice("Departure published successfully.");
+      setReturnFrom(null); setEditingDeparture(null);
+      setNotice(editingDeparture ? "Departure updated successfully." : "Departure published successfully.");
       setTab("departures");
       await loadDepartures();
     } catch (e) {
@@ -899,7 +1036,7 @@ export default function TownConnectDriver() {
   <div className="flex justify-end py-1">
     <button
       className="flex items-center gap-2 rounded-full bg-[#ef6849] px-4 py-2.5 text-xs font-semibold text-white shadow-[4px_4px_9px_rgba(0,0,0,0.16)] transition active:scale-95"
-      onClick={() => {setReturnFrom(null); setDeparture(earliestDeparture()); setTab("publish");}}
+      onClick={() => {setReturnFrom(null); setEditingDeparture(null); setDeparture(earliestDeparture()); setTab("publish");}}
     >
       <span className="text-lg leading-none">+</span>
       New departure
@@ -1165,7 +1302,39 @@ export default function TownConnectDriver() {
                       </>
                     )}
 
-                {["published", "confirmed", "completed"].includes(d.status) && !d.outbound_departure_id && !departures.some(x => String(x.outbound_departure_id) === id && x.status !== "cancelled") && routes.some(r => r.origin_town === d.destination_town && r.destination_town === d.origin_town) && <button disabled={acting || departuresLoading} className={secondary + " w-full !rounded-full"} onClick={() => prepareReturn(d)}>Publish return journey</button>}
+                {["published", "confirmed", "completed"].includes(d.status) && !d.outbound_departure_id && !departures.some(x => String(x.outbound_departure_id) === id && x.status !== "cancelled") && routes.some(r => r.origin_town === d.destination_town && r.destination_town === d.origin_town) && <button disabled={acting || departuresLoading} className={secondary + " w-full !rounded-full"} onClick={() => { setEditingDeparture(null); prepareReturn(d); }}>Publish return journey</button>}
+
+                {["published", "confirmed"].includes(d.status) && (
+                  <div className="grid grid-cols-2 gap-2 pt-2">
+
+                    {d.status === "published" &&
+                     Number(d.occupied_seats) === 0 &&
+                     !d.outbound_departure_id &&
+                     !departures.some(x =>
+                       String(x.outbound_departure_id) === String(d.id) &&
+                       x.status !== "cancelled"
+                     ) && (
+                      <button
+                        type="button"
+                        disabled={acting || publishing || departuresLoading}
+                        onClick={() => prepareEdit(d)}
+                        className="rounded-xl bg-[#263750] px-3 py-3 text-[11px] font-semibold text-white tc-raised disabled:opacity-50"
+                      >
+                        Edit departure
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={acting || publishing || departuresLoading}
+                      onClick={() => void cancelDeparture(d)}
+                      className="rounded-xl border border-[#ef6849]/40 px-3 py-3 text-[11px] font-semibold text-[#c94c30] dark:text-[#ff9878] tc-raised disabled:opacity-50"
+                    >
+                      Cancel departure
+                    </button>
+
+                  </div>
+                )}
               </article>
             );
           })}
@@ -1174,7 +1343,21 @@ export default function TownConnectDriver() {
 
 {tab === "publish" && (
         <section className={surface + " space-y-3"}>
-          <h3 className="text-lg font-semibold">{returnFrom ? "Publish return journey" : "Publish departure"}</h3>
+          <h3 className="text-lg font-semibold">{editingDeparture ? "Edit departure" : returnFrom ? "Publish return journey" : "Publish departure"}</h3>
+
+          {editingDeparture && (
+            <button
+              type="button"
+              disabled={publishing}
+              className={secondary + " w-full"}
+              onClick={() => {
+                setEditingDeparture(null);
+                setTab("departures");
+              }}
+            >
+              Discard changes
+            </button>
+          )}
 
           <label className="block space-y-2.5 pb-1 text-xs font-medium text-[#263750] dark:text-[#f5f6f8]">
             <span>Travel direction</span>
