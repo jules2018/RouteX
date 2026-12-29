@@ -2096,50 +2096,163 @@ export default function TownConnectPassenger({
           )}
 
           {reservations.map(r => (
-            <article key={r.id} className="rx-surface space-y-3 p-5">
+            <article
+              key={r.id}
+              className="rounded-[22px] border border-white/80 bg-[#e9edf5] p-3.5 shadow-[7px_7px_16px_#c7cbd4,-7px_-7px_16px_#ffffff] dark:border-white/5 dark:bg-[#292e37] dark:shadow-[7px_7px_16px_#161a21,-7px_-7px_16px_#3b424e] space-y-3"
+            >
 
-              <h3 className="font-semibold">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[9px] font-bold uppercase tracking-widest text-[#657084] dark:text-[#b1bccb]">
+                  Town Connect
+                </span>
+
+                <span className={`text-[10px] font-semibold ${
+                  ["reserved","confirmed"].includes(r.status)
+                    ? r.driver_confirmed_at && r.departure_status === "confirmed"
+                      ? "text-green-700 dark:text-green-300"
+                      : "text-amber-700 dark:text-amber-300"
+                    : r.status === "cancelled"
+                      ? "text-red-600 dark:text-red-300"
+                      : "text-slate-500 dark:text-slate-300"
+                }`}>
+                  {["reserved","confirmed"].includes(r.status)
+                    ? !r.driver_confirmed_at
+                      ? "Awaiting driver confirmation"
+                      : r.departure_status === "published"
+                        ? "Awaiting departure confirmation"
+                        : r.departure_status === "confirmed"
+                          ? "Confirmed"
+                          : r.departure_status.replace(/_/g," ")
+                    : r.status.replace(/_/g," ")}
+                </span>
+              </div>
+
+              <h3 className="text-[17px] font-bold tracking-tight">
                 {r.origin_town} &rarr; {r.destination_town}
               </h3>
 
-              <p className={muted}>{travelTime(r.departure_at)}</p>
-              <p className="text-sm">Driver: {r.driver_name}</p>
+              <div className="flex items-center justify-between gap-3">
 
-              <div className="rx-inset space-y-2 p-4 text-sm">
-                <p>Pickup: {r.pickup_address}</p>
-                <p>Drop-off: {r.dropoff_address}</p>
-                <p>Seats: {r.seat_count}</p>
-                <p>Cash fare: R{Number(r.total_fare).toFixed(0)}</p>
-                <p>
-                  Status: {
-                    ["reserved", "confirmed"].includes(r.status)
-                      ? !r.driver_confirmed_at
-                        ? "Awaiting driver confirmation"
-                        : r.departure_status === "published"
-                          ? "Awaiting departure confirmation"
-                          : "Confirmed"
-                      : r.status.replace(/_/g, " ")
-                  }
-                </p>
+                <div className="rounded-[13px] bg-[#263750] px-3 py-2 text-white">
+                  <p className="text-[10px] text-[#c5cfde]">
+                    {new Date(r.departure_at).toLocaleDateString("en-ZA", {
+                      weekday: "short",
+                      day: "numeric",
+                      month: "short",
+                      timeZone: "Africa/Johannesburg"
+                    })}
+                  </p>
+
+                  <p className="text-[25px] font-bold leading-tight tabular-nums">
+                    {new Date(r.departure_at).toLocaleTimeString("en-ZA", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      hour12: false,
+                      timeZone: "Africa/Johannesburg"
+                    })}
+                  </p>
+                </div>
+
+                <div className="text-right">
+                  <p className="text-[10px] opacity-60">Cash fare</p>
+                  <p className="text-[25px] font-bold leading-tight text-[#d45739] dark:text-[#ff9878]">
+                    R{Number(r.total_fare).toFixed(0)}
+                  </p>
+                  <p className="text-[11px] opacity-70">
+                    {r.seat_count} {Number(r.seat_count) === 1 ? "passenger" : "passengers"}
+                  </p>
+                </div>
+
               </div>
 
-            <button
-  type="button"
-  disabled={busy}
-  onClick={() => setChatReservation(r)}
-  className={requestMorph + " flex w-full items-center justify-center gap-2 px-4 py-3 text-xs"}
->
-  <svg viewBox="0 0 24 24" className="h-4 w-4"
-    fill="none" stroke="currentColor" strokeWidth="1.7"
-    strokeLinecap="round" strokeLinejoin="round"
-    aria-hidden="true">
-    <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l2-5a8.5 8.5 0 1 1 15-3.5Z"/>
-  </svg>
+              <div className="border-t border-dashed border-slate-300 dark:border-white/15"/>
 
-  {["reserved", "confirmed", "boarded"].includes(r.status)
-    ? "Message driver"
-    : "View conversation"}
-</button>
+              <div className="flex items-center gap-3">
+
+                {(r as Reservation & {profile_image?: string}).profile_image ? (
+                  <img
+                    src={(r as Reservation & {profile_image?: string}).profile_image}
+                    alt={r.driver_name}
+                    className="h-10 w-10 shrink-0 rounded-full object-cover"
+                  />
+                ) : (
+                  <div className="rx-surface grid h-10 w-10 shrink-0 place-items-center rounded-full text-[#263750] dark:text-white">
+                    <svg viewBox="0 0 24 24" className="h-5 w-5"
+                      fill="none" stroke="currentColor" strokeWidth="1.7">
+                      <circle cx="12" cy="7" r="4"/>
+                      <path d="M4 21v-2a8 8 0 0 1 16 0v2"/>
+                    </svg>
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  <p className="text-[10px] opacity-60">Your driver</p>
+                  <p className="text-[13px] font-semibold">{r.driver_name}</p>
+                </div>
+              </div>
+
+              <div className="rx-inset rounded-[14px] p-3">
+
+                <div className="relative space-y-3 pl-6">
+
+                  <div className="absolute bottom-5 left-[7px] top-3 border-l border-dashed border-slate-400"/>
+
+                  <div className="relative">
+                    <svg viewBox="0 0 24 24"
+                      className="absolute -left-6 top-1 h-4 w-4 text-[#29965d]"
+                      fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 1 1 16 0Z"/>
+                      <circle cx="12" cy="10" r="2.5"/>
+                    </svg>
+
+                    <p className="text-[9px] font-bold uppercase text-green-700 dark:text-green-300">
+                      Pickup
+                    </p>
+
+                    <p className="break-words text-[12px] font-medium">
+                      {r.pickup_address}
+                    </p>
+                  </div>
+
+                  <div className="relative">
+                    <svg viewBox="0 0 24 24"
+                      className="absolute -left-6 top-1 h-4 w-4 text-[#ef6849]"
+                      fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M20 10c0 6-8 11-8 11S4 16 4 10a8 8 0 1 1 16 0Z"/>
+                      <circle cx="12" cy="10" r="2.5"/>
+                    </svg>
+
+                    <p className="text-[9px] font-bold uppercase text-[#c94c30] dark:text-[#ff9878]">
+                      Drop-off
+                    </p>
+
+                    <p className="break-words text-[12px] font-medium">
+                      {r.dropoff_address}
+                    </p>
+                  </div>
+
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-start gap-2 pt-1">
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setChatReservation(r)}
+                  className="flex min-w-[125px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#263750] px-3 py-2.5 text-[11px] font-semibold text-white shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:shadow-none active:scale-[0.98] disabled:opacity-50"
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4"
+                    fill="none" stroke="currentColor" strokeWidth="1.7">
+                    <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l2-5a8.5 8.5 0 1 1 15-3.5Z"/>
+                  </svg>
+
+                  {["reserved","confirmed","boarded"].includes(r.status)
+                    ? "Message driver"
+                    : "View conversation"}
+                </button>
+
+                <div className="min-w-[125px] flex-1 [&_button]:!py-2.5 [&_button]:!text-[11px]">
 <TownConnectReservationActions
   reservation={r}
   preview={chatPreview}
@@ -2164,7 +2277,8 @@ export default function TownConnectPassenger({
     }
   }}
 />
-
+                </div>
+              </div>
 
             </article>
           ))}
