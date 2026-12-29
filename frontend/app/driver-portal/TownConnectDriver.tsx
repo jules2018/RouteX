@@ -1114,11 +1114,22 @@ export default function TownConnectDriver() {
 
                     {d.status === "boarding" && passengers?.some(p => p.status === "boarded") && !passengers.some(p => ["reserved","confirmed"].includes(p.status)) && <button disabled={acting || departuresLoading} className={primary + " w-full !rounded-full disabled:opacity-50"} onClick={() => void journeyAction(d,"start")}>Start journey</button>}
                     {["in_progress","arrived"].includes(d.status) && (!preview || passengers) && <button disabled={acting || departuresLoading} className={primary + " w-full !rounded-full disabled:opacity-50"} onClick={() => void journeyAction(d,"complete")}>Complete journey</button>}
-                    {d.status === "published" && new Date(d.departure_at).getTime() > now && !!passengers?.some(p => ["reserved", "confirmed"].includes(p.status)) && (
-                      <button disabled={acting || departuresLoading || passengers.some(p => ["reserved", "confirmed"].includes(p.status) && !p.driver_confirmed_at)}
-                        onClick={() => void reservationAction(d)} className={primary + " w-full !rounded-full disabled:opacity-50"}>
+                    {d.status === "published" && new Date(d.departure_at).getTime() > now && (
+                      <>
+                      <p className="text-center text-[11px] opacity-70">
+                        {!passengers
+                          ? "Open View passengers to check reservations."
+                          : !passengers.some(p => ["reserved","confirmed"].includes(p.status))
+                            ? "Waiting for passenger reservations."
+                            : passengers.some(p => ["reserved","confirmed"].includes(p.status) && !p.driver_confirmed_at)
+                              ? "Accept all reservations before confirming."
+                              : "Ready to confirm your departure."}
+                      </p>
+                      <button disabled={acting || departuresLoading || !passengers?.some(p => ["reserved", "confirmed"].includes(p.status)) || passengers?.some(p => ["reserved", "confirmed"].includes(p.status) && !p.driver_confirmed_at)}
+                        onClick={() => void reservationAction(d)} className="w-full rounded-full bg-[#219b50] px-4 py-3 text-sm font-semibold text-white disabled:bg-slate-400 disabled:opacity-60">
                         Confirm departure
                       </button>
+                      </>
                     )}
 
                 {["published", "confirmed", "completed"].includes(d.status) && !d.outbound_departure_id && !departures.some(x => String(x.outbound_departure_id) === id && x.status !== "cancelled") && routes.some(r => r.origin_town === d.destination_town && r.destination_town === d.origin_town) && <button disabled={acting || departuresLoading} className={secondary + " w-full !rounded-full"} onClick={() => prepareReturn(d)}>Publish return journey</button>}

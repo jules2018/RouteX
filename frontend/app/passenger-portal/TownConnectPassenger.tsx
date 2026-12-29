@@ -146,6 +146,15 @@ export default function TownConnectPassenger({
     "dark:shadow-[6px_6px_12px_#171b22,-5px_-5px_12px_#414956]";
   const [busy, setBusy] = useState(false);
   const [searched, setSearched] = useState(false);
+  const [browseDate, setBrowseDate] = useState(todaySA);
+  const [browseLoading, setBrowseLoading] = useState(true);
+  const [browseError, setBrowseError] = useState("");
+  const [browseRefresh, setBrowseRefresh] = useState(0);
+  const [browseRows, setBrowseRows] = useState<
+    { departure: Departure; route: Route }[]
+  >([]);
+  const [bookingDetailsOpen, setBookingDetailsOpen] = useState(false);
+  const [chosenDeparture, setChosenDeparture] = useState<Departure | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -358,6 +367,47 @@ export default function TownConnectPassenger({
     return () => { active = false; };
   }, [apiUrl, token]);
 
+  useEffect(() => {
+    if (!routes.length || tab !== "find") return;
+
+    let active = true;
+    setBrowseLoading(true);
+    setBrowseError("");
+    setBrowseRows([]);
+
+    Promise.all(routes.map(async r => {
+      const query = new URLSearchParams({
+        route_id: String(r.id),
+        date: browseDate,
+        seats: "1"
+      });
+
+      const rows: Departure[] = await api(`/departures?${query}`);
+
+      if (!Array.isArray(rows)) {
+        throw new Error("Invalid departure response.");
+      }
+
+      return rows.map(departure => ({ departure, route: r }));
+    }))
+      .then(groups => {
+        if (!active) return;
+
+        setBrowseRows(groups.flat().sort((a,b) =>
+          new Date(a.departure.departure_at).getTime() -
+          new Date(b.departure.departure_at).getTime()
+        ));
+      })
+      .catch(e => {
+        if (active) setBrowseError(e.message || "Unable to load departures.");
+      })
+      .finally(() => {
+        if (active) setBrowseLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [routes, browseDate, browseRefresh, tab, apiUrl, token]);
+
   function resetSearch() {
     setDepartures([]);
     setSelected(null);
@@ -404,7 +454,7 @@ export default function TownConnectPassenger({
         `/departures?${query}`
       );
 
-      setDepartures(data.filter(d => {
+      const matching = data.filter(d => {
         const luggageOK =
           luggage === "none" ||
           d.luggage_policy === "allowed" ||
@@ -415,7 +465,26 @@ export default function TownConnectPassenger({
           (d.private_booking_allowed && Number(d.occupied_seats) === 0);
 
         return luggageOK && privateOK;
-      }));
+      });
+
+      if (chosenDeparture) {
+        const current = matching.find(d =>
+          String(d.departure_id) === String(chosenDeparture.departure_id)
+        );
+
+        if (!current) {
+          throw new Error("This departure cannot accommodate your booking details. Change your requirements or select another departure.");
+        }
+
+        if (pickup.trim().length < 3 || dropoff.trim().length < 3) {
+          throw new Error("Please enter your pickup and destination addresses.");
+        }
+
+        setSelected(current);
+        setDepartures([current]);
+      } else {
+        setDepartures(matching);
+      }
 
       setSearched(true); window.scrollTo({ top: 0, behavior: "smooth" });
     });
@@ -547,8 +616,11 @@ export default function TownConnectPassenger({
       });
 
       setSelected(null);
+      setChosenDeparture(null);
+      setBookingDetailsOpen(false);
       setDepartures([]);
       setSearched(false);
+      setBrowseRefresh(v => v + 1);
       setReservations(await api("/reservations/mine"));
       setTab("mine");
       setNotice("Seats reserved. Please wait for your driver and departure confirmation.");
@@ -708,7 +780,199 @@ export default function TownConnectPassenger({
 
       {tab === "find" && (
         <>
-          {!searched && !selected && (<div className="space-y-3"><fieldset disabled={busy} className="space-y-3">
+          {!bookingDetailsOpen && !selected && (
+  <section className="space-y-3">
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="text-xl font-bold">Available departures</h2>
+      <button
+        type="button"
+        className={secondary + " text-xs"}
+        disabled={browseLoading}
+        onClick={() => setBrowseRefresh(v => v + 1)}
+      >
+        Refresh
+      </button>
+    </div>
+
+    <div className="rx-surface p-3">
+      <label className="block text-xs font-semibold">
+        Travel date
+        <input
+          type="date"
+          min={todaySA()}
+          value={browseDate}
+          onChange={e => {
+            if (e.target.value >= todaySA()) {
+              setBrowseDate(e.target.value);
+            }
+          }}
+          className={field + " mt-2"}
+        />
+      </label>
+    </div>
+
+    {browseLoading && (
+      <p className="py-4 text-center text-xs opacity-70">
+        Loading available departures...
+      </p>
+    )}
+
+    {browseError && (
+      <p className="rx-surface p-3 text-xs text-red-600">
+        {browseError}
+      </p>
+    )}
+
+    {!browseLoading && !browseError && !browseRows.length && (
+      <div className="rx-surface space-y-2 p-4">
+        <h3 className="font-semibold">No departures available</h3>
+        <p className={muted}>
+          Choose another date or request transport.
+        </p>
+      </div>
+    )}
+
+    {browseRows.map(({departure: d, route: r}) => (
+      <article
+        key={`${r.id}-${d.departure_id}`}
+        className={requestCard + " space-y-3"}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold">
+            {r.origin_town} &rarr; {r.destination_town}
+          </h3>
+          <span className="text-lg font-bold text-[#29965d]">
+            R{Number(d.seat_fare).toFixed(0)}
+            <small className="block text-[9px] font-normal">Per seat</small>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <div className="rounded-xl bg-[#263750] px-3 py-2 text-white">
+            {new Date(d.departure_at).toLocaleTimeString("en-ZA", {
+              timeZone: "Africa/Johannesburg",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false
+            })}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">{d.driver_name}</p>
+            <p className={muted}>{d.vehicle_type}</p>
+          </div>
+
+          {d.profile_image && (
+            <img
+              src={d.profile_image}
+              alt={d.driver_name}
+              className="h-10 w-10 rounded-full object-cover"
+            />
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {Array.from({length: Number(d.vehicle_capacity)}, (_, i) => (
+            <svg
+              key={i}
+              width="21"
+              height="24"
+              viewBox="0 0 26 28"
+              fill="currentColor"
+              aria-hidden="true"
+              className={i < Number(d.available_seats)
+                ? "text-[#29965d]"
+                : "text-slate-400"}
+            >
+              <rect x="6" y="2" width="14" height="15" rx="4"/>
+              <rect x="3" y="12" width="4" height="10" rx="2"/>
+              <rect x="19" y="12" width="4" height="10" rx="2"/>
+              <rect x="6" y="18" width="14" height="6" rx="2"/>
+              <rect x="7" y="24" width="3" height="3" rx="1"/>
+              <rect x="16" y="24" width="3" height="3" rx="1"/>
+            </svg>
+          ))}
+          <span className={muted}>{d.available_seats} available</span>
+        </div>
+
+        <p className={d.status === "confirmed"
+          ? "text-xs font-semibold text-green-700 dark:text-green-300"
+          : "text-xs font-semibold text-amber-700 dark:text-amber-300"}>
+          {d.status === "confirmed"
+            ? "Departure confirmed"
+            : "Awaiting departure confirmation"}
+        </p>
+
+        <button
+          type="button"
+          disabled={busy}
+          className={primary}
+          onClick={() => {
+            resetSearch();
+            setChosenDeparture(d);
+            setRouteId(String(r.id));
+            setDate(browseDate);
+            setSeats(1);
+            setBookingType("shared");
+            setLuggage("none");
+            setBags(1);
+            setPickup("");
+            setPickupGps(null);
+            setDropoff("");
+            setBookingDetailsOpen(true);
+            window.scrollTo({top: 0, behavior: "smooth"});
+          }}
+        >
+          Select departure
+        </button>
+      </article>
+    ))}
+
+    <button
+      type="button"
+      className={secondary + " w-full text-[#ef6849]"}
+      onClick={() => {
+        resetSearch();
+        setChosenDeparture(null);
+        setDate(browseDate);
+        setBookingDetailsOpen(true);
+      }}
+    >
+      Request transport / Find another departure
+    </button>
+  </section>
+)}
+
+{bookingDetailsOpen && !searched && !selected && (
+<div className="space-y-3">
+  <button
+    type="button"
+    disabled={busy}
+    className={secondary + " w-full"}
+    onClick={() => {
+      resetSearch();
+      setChosenDeparture(null);
+      setBookingDetailsOpen(false);
+      setBrowseRefresh(v => v + 1);
+    }}
+  >
+    &larr; Back to departures
+  </button>
+
+  {chosenDeparture && (
+    <div className="rounded-xl bg-[#263750] p-3 text-white">
+      <p className="text-xs font-semibold">Selected departure</p>
+      <p className="mt-1 text-sm">
+        {route?.origin_town} &rarr; {route?.destination_town}
+      </p>
+      <p className="mt-1 text-xs">
+        {travelTime(chosenDeparture.departure_at)}
+        {" - "}{chosenDeparture.driver_name}
+      </p>
+    </div>
+  )}
+
+<fieldset disabled={busy} className="space-y-3">
 
   <div className="flex items-center justify-between gap-3">
   <div className="flex items-center gap-2">
@@ -779,7 +1043,7 @@ export default function TownConnectPassenger({
 
   <div className="ml-6 flex items-center gap-2"><div className="flex-1 border-t border-slate-300/60 dark:border-white/10"/><button
     type="button"
-    disabled={routes.length < 2}
+    disabled={routes.length < 2 || !!chosenDeparture}
     onClick={() => {
       const reverse = routes.find(r =>
         r.origin_town === route?.destination_town &&
@@ -865,7 +1129,7 @@ export default function TownConnectPassenger({
         type="button"
         aria-label="Previous day"
         className={stepButton}
-        disabled={date <= todaySA()}
+        disabled={date <= todaySA() || !!chosenDeparture}
         onClick={() => changeTravelDate(-1)}
       >
         &lsaquo;
@@ -884,7 +1148,7 @@ export default function TownConnectPassenger({
         type="button"
         aria-label="Next day"
         className={stepButton}
-        onClick={() => changeTravelDate(1)}
+        disabled={!!chosenDeparture} onClick={() => changeTravelDate(1)}
       >
         &rsaquo;
       </button>
@@ -992,7 +1256,7 @@ export default function TownConnectPassenger({
               disabled={busy || !routeId || !date || date < todaySA()}
               onClick={search}
             >
-              {busy ? "Please wait..." : "Find available drivers"}
+              {busy ? "Please wait..." : chosenDeparture ? "Review reservation" : "Find available drivers"}
 </button>
 
 <p className="text-center text-[11px] text-[#657084] dark:text-[#b1bccb]">
@@ -1347,12 +1611,13 @@ export default function TownConnectPassenger({
         disabled={busy}
         onClick={() => {
           setSelected(null);
+          setSearched(false);
           setError("");
           setNotice("");
         }}
         className="rounded-lg bg-[#e9edf5] px-3 py-2 text-[10px] font-semibold text-[#c94c30] shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] dark:bg-[#292e37] dark:text-[#ff9878] dark:shadow-[3px_3px_7px_#161a21,-3px_-3px_7px_#3b424e] active:scale-95"
       >
-        &larr; Drivers
+        &larr; Edit booking
       </button>
     </div>
 
