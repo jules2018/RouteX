@@ -1065,7 +1065,7 @@ export default function TownConnectPassenger({
       </div>
 
       <div className="flex min-w-0 gap-2 overflow-x-auto
-        px-1 py-2 snap-x snap-mandatory">
+        px-1 py-1 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
 
         {calendarDays.map((day, i) => {
           const active = day === browseDate;
@@ -1084,8 +1084,8 @@ export default function TownConnectPassenger({
                 : "Availability unknown"}`}
               onClick={() => selectCalendarDate(day)}
               className={
-                "flex w-[68px] shrink-0 snap-start flex-col " +
-                "items-center gap-1 rounded-[17px] px-1 py-3 " +
+                "flex w-[58px] shrink-0 snap-start flex-col " +
+                "items-center gap-0.5 rounded-[12px] px-1 py-1.5 " +
                 "transition-colors " +
                 (active
                   ? "bg-[#263750] text-white shadow-md "
@@ -1102,7 +1102,7 @@ export default function TownConnectPassenger({
                 })}
               </span>
 
-              <span className="text-2xl font-bold leading-none">
+              <span className="text-lg font-bold leading-none">
                 {day.slice(8)}
               </span>
 
@@ -1114,7 +1114,7 @@ export default function TownConnectPassenger({
               </span>
 
               <span className={
-                "mt-1 h-2 w-2 rounded-full " +
+                "h-1.5 w-1.5 rounded-full " +
                 (!known
                   ? "border border-current opacity-40"
                   : available
