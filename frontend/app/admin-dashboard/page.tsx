@@ -34,6 +34,7 @@ import {
 
 import LiveNegotiations from "./LiveNegotiations";
 import VehicleLibrary from "./VehicleLibrary";
+import TownConnectAdmin from "./TownConnectAdmin";
 
 type Section =
   | "overview"
@@ -46,7 +47,7 @@ type Section =
   | "passengers"
   | "analytics"
   | "monthly"
-  | "reimbursements" | "memberships" | "giveaway";
+  | "reimbursements" | "memberships" | "giveaway" | "town-connect";
 
 type DriverReimbursement = {
   id: string;
@@ -242,6 +243,7 @@ const NAV = [
 
   { id: "analytics", label: "Analytics", icon: ChartNoAxesCombined },
   { id: "monthly", label: "Monthly Transport", icon: ClipboardList },
+  { id: "town-connect", label: "Town Connect", icon: CarFront },
   { id: "reimbursements", label: "Driver Reimbursements", icon: Wallet },
   { id: "memberships", label: "Driver Memberships", icon: Wallet },
   { id: "giveaway", label: "Lucky Friday", icon: CalendarDays },
@@ -2812,6 +2814,10 @@ const loadBookings = useCallback(async () => {
                 </div>
               )}
             </>
+          )}
+
+          {section === "town-connect" && (
+            <TownConnectAdmin key={adminKey} adminKey={adminKey} />
           )}
 
           {section === "analytics" && (
