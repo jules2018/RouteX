@@ -71,6 +71,36 @@ export default function DriverPortalPage() {
   const [showMembershipPage, setShowMembershipPage] = useState(false);
   const [showTownConnect, setShowTownConnect] = useState(false);
   const [townConnectPreview, setTownConnectPreview] = useState(false);
+  const [townConnectEnabled, setTownConnectEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function checkTownConnect() {
+      try {
+        const response = await fetch(
+          `${API_URL}/regional-connect/status`,
+          { cache: "no-store" }
+        );
+
+        const data = response.ok
+          ? await response.json()
+          : null;
+
+        if (active) {
+          setTownConnectEnabled(data?.enabled === true);
+        }
+      } catch {
+        if (active) setTownConnectEnabled(false);
+      }
+    }
+
+    checkTownConnect();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setTownConnectPreview(
@@ -1151,7 +1181,7 @@ const response = await fetch(
   return (
     <AuthGuard>
 
-      {townConnectPreview && showTownConnect && (
+      {(townConnectEnabled || townConnectPreview) && showTownConnect && (
         <div className="fixed inset-0 z-[100] overflow-y-auto bg-[#e9edf4] text-[#263750] dark:bg-[#262b34] dark:text-white">
           <div className="mx-auto w-full max-w-[790px] px-5 pb-10 pt-6">
             <button
@@ -1232,7 +1262,7 @@ const response = await fetch(
             </div>
           </header>
 
-          {townConnectPreview && (
+          {(townConnectEnabled || townConnectPreview) && (
             <button
               type="button"
               onClick={() => setShowTownConnect(true)}
