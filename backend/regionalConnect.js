@@ -422,6 +422,82 @@ module.exports = function registerRegionalConnect(
     })
   );
 
+  // Passenger departure availability calendar.
+  app.get(`${base}/availability-calendar`,
+    authenticatePassenger,
+    requireEnabled,
+    handle(async (req, res) => {
+      const start = String(req.query.start || "");
+      const parsed = new Date(start + "T00:00:00Z");
+
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(start) ||
+        !Number.isFinite(parsed.getTime()) ||
+        parsed.toISOString().slice(0, 10) !== start
+      ) {
+        return res.status(400).json({
+          error: "Invalid calendar date."
+        });
+      }
+
+      const result = await pool.query(`
+        WITH days AS (
+          SELECT ($1::date + n)::date AS travel_date
+          FROM generate_series(0, 13) AS g(n)
+        ),
+        available AS (
+          SELECT
+            (a.departure_at AT TIME ZONE
+              'Africa/Johannesburg')::date AS travel_date,
+            COUNT(DISTINCT a.departure_id)::integer
+              AS departure_count
+          FROM public.routex_regional_availability a
+          JOIN public.routex_regional_departures d
+            ON d.id = a.departure_id
+          JOIN public.routex_regional_routes r
+            ON r.id = a.route_id
+          JOIN public.drivers dr
+            ON dr.id = a.driver_id
+          JOIN public.routex_regional_drivers rd
+            ON rd.driver_id = a.driver_id
+            AND rd.route_id = a.route_id
+          WHERE a.departure_at >=
+            ($1::date::timestamp AT TIME ZONE
+              'Africa/Johannesburg')
+            AND a.departure_at <
+            (($1::date + 14)::timestamp AT TIME ZONE
+              'Africa/Johannesburg')
+            AND a.available_seats >= 1
+            AND a.departure_at > now()
+            AND d.status IN ('published', 'confirmed')
+            AND (
+              d.status = 'confirmed'
+              OR d.confirmation_deadline_at > now()
+            )
+            AND a.is_test = false
+            AND r.is_active = true
+            AND rd.status = 'approved'
+            AND dr.role = 'driver'
+            AND dr.passenger_capacity >= d.vehicle_capacity
+            AND (
+              d.vehicle_category <> 'xl'
+              OR dr.xl_approved = true
+            )
+          GROUP BY 1
+        )
+        SELECT
+          TO_CHAR(days.travel_date, 'YYYY-MM-DD') AS date,
+          COALESCE(available.departure_count, 0)::integer
+            AS departure_count
+        FROM days
+        LEFT JOIN available USING (travel_date)
+        ORDER BY days.travel_date
+      `, [start]);
+
+      res.json(result.rows);
+    })
+  );
+
   // Passenger searches for available journeys.
   app.get(`${base}/departures`,
     authenticatePassenger,

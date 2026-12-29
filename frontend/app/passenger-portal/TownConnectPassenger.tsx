@@ -147,6 +147,18 @@ export default function TownConnectPassenger({
   const [busy, setBusy] = useState(false);
   const [searched, setSearched] = useState(false);
   const [browseDate, setBrowseDate] = useState(todaySA);
+  const [calendarStart, setCalendarStart] = useState(todaySA);
+  const [calendarCounts, setCalendarCounts] =
+    useState<Record<string, number>>({});
+  const [calendarError, setCalendarError] = useState(false);
+  const [calendarLoading, setCalendarLoading] = useState(true);
+
+  const calendarDays = Array.from({ length: 14 }, (_, i) => {
+    const day = new Date(`${calendarStart}T12:00:00+02:00`);
+    day.setUTCDate(day.getUTCDate() + i);
+    return day.toISOString().slice(0, 10);
+  });
+
   const [browseLoading, setBrowseLoading] = useState(true);
   const [browseError, setBrowseError] = useState("");
   const [browseRefresh, setBrowseRefresh] = useState(0);
@@ -407,6 +419,122 @@ export default function TownConnectPassenger({
 
     return () => { active = false; };
   }, [routes, browseDate, browseRefresh, tab, apiUrl, token]);
+
+  useEffect(() => {
+    if (tab !== "find" || bookingDetailsOpen || selected) return;
+
+    let active = true;
+    let pending = false;
+
+    setCalendarCounts({});
+    setCalendarLoading(true);
+    setCalendarError(false);
+
+    async function loadCalendar() {
+      if (!active || pending) return;
+      pending = true;
+
+      try {
+        const rows = await api(
+          `/availability-calendar?start=${encodeURIComponent(calendarStart)}`
+        );
+
+        if (!Array.isArray(rows) || rows.length !== 14) {
+          throw new Error("Invalid calendar response.");
+        }
+
+        const counts: Record<string, number> = {};
+
+        for (const row of rows) {
+          const count = Number(row.departure_count);
+
+          if (
+            typeof row.date !== "string" ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(row.date) ||
+            !Number.isInteger(count) ||
+            count < 0
+          ) {
+            throw new Error("Invalid availability count.");
+          }
+
+          counts[row.date] = count;
+        }
+
+        if (active) {
+          setCalendarCounts(counts);
+          setCalendarError(false);
+        }
+      } catch {
+        if (active) {
+          setCalendarCounts({});
+          setCalendarError(true);
+        }
+      } finally {
+        pending = false;
+        if (active) setCalendarLoading(false);
+      }
+    }
+
+    void loadCalendar();
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadCalendar();
+      }
+    }, 30000);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [
+    calendarStart, browseRefresh, tab,
+    bookingDetailsOpen, selected, apiUrl, token
+  ]);
+
+  useEffect(() => {
+    if (tab !== "find" || bookingDetailsOpen || selected) return;
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        setBrowseRefresh(v => v + 1);
+      }
+    }, 30000);
+
+    return () => window.clearInterval(timer);
+  }, [tab, bookingDetailsOpen, selected]);
+
+  function selectCalendarDate(value: string) {
+    if (!value || value < todaySA()) return;
+
+    setBrowseRows([]);
+    setBrowseLoading(true);
+    setBrowseError("");
+
+    if (!calendarDays.includes(value)) {
+      setCalendarCounts({});
+      setCalendarLoading(true);
+      setCalendarStart(value);
+    }
+
+    if (value === browseDate) {
+      setBrowseRefresh(v => v + 1);
+    } else {
+      setBrowseDate(value);
+    }
+  }
+
+  function moveCalendar(direction: number) {
+    const next = new Date(`${calendarStart}T12:00:00+02:00`);
+    next.setUTCDate(next.getUTCDate() + direction * 14);
+
+    const value = next.toISOString().slice(0, 10);
+    const start = value < todaySA() ? todaySA() : value;
+
+    setCalendarStart(start);
+    selectCalendarDate(start);
+  }
+
 
   function resetSearch() {
     setDepartures([]);
@@ -894,21 +1022,173 @@ export default function TownConnectPassenger({
       </button>
     </div>
 
-    <div className="rx-surface p-3">
-      <label className="block text-xs font-semibold">
-        Travel date
+    <div className="min-w-0 space-y-3 rounded-[20px] bg-[#e9edf5] p-3
+      shadow-[5px_5px_10px_#c7cbd4,-4px_-4px_10px_#ffffff]
+      dark:bg-[#292e37]
+      dark:shadow-[5px_5px_10px_#171b22,-4px_-4px_10px_#414956]">
+
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-label="Previous dates"
+          disabled={calendarStart <= todaySA()}
+          onClick={() => moveCalendar(-1)}
+          className="rx-surface flex h-9 w-9 shrink-0 items-center
+            justify-center text-lg disabled:opacity-30"
+        >
+          &lsaquo;
+        </button>
+
+        <div className="min-w-0 flex-1 text-center">
+          <p className="text-sm font-bold">
+            {new Date(`${calendarStart}T12:00:00+02:00`)
+              .toLocaleDateString("en-ZA", {
+                month: "long",
+                year: "numeric",
+                timeZone: "Africa/Johannesburg"
+              })}
+          </p>
+          <p className="text-[10px] opacity-60">
+            Select your travel date
+          </p>
+        </div>
+
+        <button
+          type="button"
+          aria-label="Next dates"
+          onClick={() => moveCalendar(1)}
+          className="rx-surface flex h-9 w-9 shrink-0 items-center
+            justify-center text-lg"
+        >
+          &rsaquo;
+        </button>
+      </div>
+
+      <div className="flex min-w-0 gap-2 overflow-x-auto
+        px-1 py-2 snap-x snap-mandatory">
+
+        {calendarDays.map((day, i) => {
+          const active = day === browseDate;
+          const count = calendarCounts[day];
+          const known = !calendarError && count !== undefined;
+          const available = known && count > 0;
+          const parsed = new Date(`${day}T12:00:00+02:00`);
+
+          return (
+            <button
+              key={day}
+              type="button"
+              aria-pressed={active}
+              aria-label={`${day}: ${known
+                ? `${count} available departures`
+                : "Availability unknown"}`}
+              onClick={() => selectCalendarDate(day)}
+              className={
+                "flex w-[68px] shrink-0 snap-start flex-col " +
+                "items-center gap-1 rounded-[17px] px-1 py-3 " +
+                "transition-colors " +
+                (active
+                  ? "bg-[#263750] text-white shadow-md "
+                  : "bg-[#e9edf5] text-slate-700 " +
+                    "shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] " +
+                    "dark:bg-[#303640] dark:text-slate-100 " +
+                    "dark:shadow-[3px_3px_7px_#171b22,-3px_-3px_7px_#414956]")
+              }
+            >
+              <span className="text-[10px] font-medium opacity-80">
+                {parsed.toLocaleDateString("en-ZA", {
+                  weekday: "short",
+                  timeZone: "Africa/Johannesburg"
+                })}
+              </span>
+
+              <span className="text-2xl font-bold leading-none">
+                {day.slice(8)}
+              </span>
+
+              <span className="text-[10px] opacity-80">
+                {parsed.toLocaleDateString("en-ZA", {
+                  month: "short",
+                  timeZone: "Africa/Johannesburg"
+                })}
+              </span>
+
+              <span className={
+                "mt-1 h-2 w-2 rounded-full " +
+                (!known
+                  ? "border border-current opacity-40"
+                  : available
+                    ? "bg-emerald-500"
+                    : "bg-slate-400")
+              } />
+
+              <span className={
+                "whitespace-nowrap text-[10px] font-semibold " +
+                (available
+                  ? active
+                    ? "text-emerald-300"
+                    : "text-emerald-700 dark:text-emerald-300"
+                  : "opacity-70")
+              }>
+                {!known
+                  ? calendarLoading ? "..." : "Unknown"
+                  : count === 0
+                    ? "No trips"
+                    : `${count} ${count === 1 ? "trip" : "trips"}`}
+              </span>
+
+              <span className="text-[9px] opacity-70">
+                {day === todaySA()
+                  ? "Today"
+                  : i === 1 && calendarStart === todaySA()
+                    ? "Tomorrow"
+                    : "\u00a0"}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-center
+        gap-x-4 gap-y-1 text-[10px]">
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-emerald-500" />
+          Available
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-slate-400" />
+          No departures
+        </span>
+      </div>
+
+      <div className="flex items-center justify-between gap-2
+        border-t border-slate-400/20 pt-2">
+
+        <span className="text-xs font-semibold">
+          Choose another date
+        </span>
+
         <input
           type="date"
+          aria-label="Choose another travel date"
           min={todaySA()}
           value={browseDate}
-          onChange={e => {
-            if (e.target.value >= todaySA()) {
-              setBrowseDate(e.target.value);
-            }
-          }}
-          className={field + " mt-2"}
+          onChange={e => selectCalendarDate(e.target.value)}
+          className="rx-inset min-w-0 max-w-[155px]
+            bg-transparent px-2 py-2 text-xs outline-none"
         />
-      </label>
+      </div>
+
+      {calendarError && (
+        <p className="text-center text-[10px] text-amber-700
+          dark:text-amber-300">
+          Availability temporarily unavailable. You can still select a date.
+        </p>
+      )}
+
+      <p className="text-center text-[10px] opacity-60">
+        Swipe to see more dates. Availability includes both directions.
+      </p>
     </div>
 
     {browseLoading && (
