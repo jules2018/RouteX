@@ -2,6 +2,7 @@
 
 import MonthlyTransportPage from "../monthly-transport/page";
 import MonthlyTransportRequests from "./MonthlyTransportRequests";
+import TownConnectPassenger from "./TownConnectPassenger";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
@@ -73,8 +74,36 @@ export default function PassengerPortalPage() {
   const [packageDeliveries, setPackageDeliveries] = useState<any[]>([]);
   const [packageError, setPackageError] = useState("");
   const [showPackageHistory, setShowPackageHistory] = useState(true);
-  const [portalView, setPortalView] = useState<"dashboard" | "rides" | "deliveries" | "monthly">("dashboard");
+  const [portalView, setPortalView] = useState<"dashboard" | "rides" | "deliveries" | "monthly" | "town-connect">("dashboard");
   const [monthlyFormOpen, setMonthlyFormOpen] = useState(false);
+  const [townConnectEnabled, setTownConnectEnabled] = useState(false);
+
+  const [townConnectPreview, setTownConnectPreview] = useState(false);
+
+  useEffect(() => {
+    setTownConnectPreview(
+      process.env.NODE_ENV === "development" &&
+      window.location.hostname === "localhost" &&
+      new URLSearchParams(window.location.search).get("townPreview") === "1"
+    );
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    fetch(`${API_URL}/regional-connect/status`, {
+      cache: "no-store"
+    })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => {
+        if (active) setTownConnectEnabled(data?.enabled === true);
+      })
+      .catch(() => {
+        if (active) setTownConnectEnabled(false);
+      });
+
+    return () => { active = false; };
+  }, []);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [portalDark, setPortalDark] = useState(false);
   const [packagePins, setPackagePins] = useState<Record<string, string>>({});
@@ -197,7 +226,7 @@ export default function PassengerPortalPage() {
     router.replace("/passenger-login");
   };
 
-  const changePortalView = (view: "dashboard" | "rides" | "deliveries" | "monthly") => {
+  const changePortalView = (view: "dashboard" | "rides" | "deliveries" | "monthly" | "town-connect") => {
     setPortalView(view);
     setSidebarOpen(false);
     setShowCompletedTrips(view === "rides");
@@ -1183,6 +1212,21 @@ export default function PassengerPortalPage() {
               </svg>
               <span>Monthly Transport</span>
             </button>
+            {(townConnectPreview || (townConnectEnabled && passenger?.token)) && (
+              <button
+                type="button"
+                className="rx-menu-link"
+                aria-current={portalView === "town-connect" ? "page" : undefined}
+                onClick={() => changePortalView("town-connect")}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="5" cy="5" r="3"/>
+                  <circle cx="19" cy="19" r="3"/>
+                  <path d="M8 5h9a4 4 0 0 1 0 8H7a3 3 0 0 0 0 6h9"/>
+                </svg>
+                <span>Upington &harr; Kakamas</span>
+              </button>
+            )}
             <button type="button" className="rx-menu-link" onClick={() => {setSidebarOpen(false);document.getElementById("routex-profile-photo")?.click();}}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg><span>My profile</span>
             </button>
@@ -1326,6 +1370,28 @@ export default function PassengerPortalPage() {
               <span className="rx-surface grid h-14 w-14 shrink-0 place-items-center text-[#ff6846]"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M5 11 7 5h10l2 6M4 11h16v7H4zM7 18v2m10-2v2"/><path d="M7 14h.01M17 14h.01"/></svg></span>
               <span className="min-w-0 flex-1"><strong className="block text-[16px] font-semibold">Book a ride</strong><small className="mt-1 block text-xs text-[#7c8797] dark:text-[#a7b0bd]">Travel anywhere in Upington</small></span><span className="text-[#9aa5b3]">→</span>
             </a>
+            {(townConnectPreview || (townConnectEnabled && passenger?.token)) && (
+              <button
+                type="button"
+                onClick={() => changePortalView("town-connect")}
+                className="rx-action rx-surface flex w-full items-center gap-4 px-5 py-4 text-left"
+              >
+                <span className="rx-surface grid h-14 w-14 shrink-0 place-items-center text-[#ff6846]">
+                  <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <circle cx="5" cy="5" r="3"/>
+                    <circle cx="19" cy="19" r="3"/>
+                    <path d="M8 5h9a4 4 0 0 1 0 8H7a3 3 0 0 0 0 6h9"/>
+                  </svg>
+                </span>
+                <span className="min-w-0 flex-1">
+                  <strong className="block text-[16px] font-semibold">Town Connect</strong>
+                  <small className="mt-1 block text-xs text-[#7c8797] dark:text-[#a7b0bd]">
+                    Upington &harr; Kakamas
+                  </small>
+                </span>
+                <span className="text-[#9aa5b3]">&rarr;</span>
+              </button>
+            )}
             <a href="/package-delivery" className="rx-action rx-surface flex items-center gap-4 px-5 py-4">
               <span className="rx-surface grid h-14 w-14 shrink-0 place-items-center text-[#ff6846]"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m3 7 9-4 9 4v10l-9 4-9-4V7Z"/><path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4"/></svg></span>
               <span className="min-w-0 flex-1"><strong className="block text-[16px] font-semibold">Send a package</strong><small className="mt-1 block text-xs text-[#7c8797] dark:text-[#a7b0bd]">Collection and local delivery</small></span><span className="text-[#9aa5b3]">→</span>
@@ -2202,6 +2268,23 @@ export default function PassengerPortalPage() {
       <MonthlyTransportRequests apiUrl={API_URL} />
     )}
   </section>
+)}
+
+{portalView === "town-connect" && (townConnectPreview || (townConnectEnabled && passenger?.token)) && (
+  <div className="space-y-4">
+    <button
+      type="button"
+      onClick={() => changePortalView("dashboard")}
+      className="rx-surface rx-action px-4 py-3 text-sm font-semibold"
+    >
+      &larr; Back to dashboard
+    </button>
+
+    <TownConnectPassenger
+      apiUrl={API_URL}
+      token={passenger?.token || ""}
+    />
+  </div>
 )}
 
 {portalView === "rides" && <>

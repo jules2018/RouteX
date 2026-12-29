@@ -3678,6 +3678,14 @@ app.use("/admin", requireRouteXAdmin);
 
 require("./vehicleLibrary")(app, pool, supabase);
 
+require("./regionalConnect")(
+  app,
+  pool,
+  authenticateDriver,
+  authenticateFarePassenger,
+  requireRouteXAdmin
+);
+
 const registerDriverMembershipRoutes = require("./driverMembership");
 
 const registerMonthlyTransportAccessRoutes = require("./monthlyTransportAccess");

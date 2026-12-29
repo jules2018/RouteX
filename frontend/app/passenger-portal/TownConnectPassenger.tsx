@@ -1,0 +1,1913 @@
+"use client";
+
+import TownConnectChat from "../components/TownConnectChat";
+import TownConnectReservationActions from "../components/TownConnectReservationActions";
+import TownConnectNotifications from "../components/TownConnectNotifications";
+
+import { useEffect, useState } from "react";
+import RouteXPassengerCapacity from "../components/RouteXPassengerCapacity";
+
+
+
+type Route = {
+  id: number;
+  origin_town: string;
+  destination_town: string;
+};
+
+type Departure = {
+  departure_id: number;
+  driver_name: string;
+  profile_image?: string;
+  vehicle_type: string;
+  vehicle_color: string;
+  vehicle_category: string;
+  vehicle_capacity: number;
+  available_seats: number;
+  occupied_seats: number;
+  seat_fare: number;
+  private_fare: number;
+  private_booking_allowed: boolean;
+  departure_at: string;
+  estimated_arrival_at?: string;
+  minimum_passengers: number;
+  status: string;
+  luggage_policy: string;
+  luggage_notes?: string;
+};
+
+type Point = {
+  lat: number;
+  lng: number;
+};
+
+type Reservation = {
+  id: number;
+  origin_town: string;
+  destination_town: string;
+  driver_name: string;
+  departure_at: string;
+  departure_status: string;
+  driver_confirmed_at?: string;
+  status: string;
+  seat_count: number;
+  total_fare: number;
+  pickup_address: string;
+  dropoff_address: string;
+};
+
+const field =
+  "rx-inset w-full bg-transparent px-4 py-3 text-sm outline-none";
+
+const primary =
+  "rx-action w-full rounded-[14px] bg-[#ef6849] px-4 py-3 text-sm font-semibold text-white disabled:opacity-40";
+
+const secondary =
+  "rx-surface rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-40";
+
+const muted =
+  "text-xs text-[#657084] dark:text-[#b1bccb]";
+
+function todaySA() {
+  return new Date(
+    Date.now() + 7200000
+  ).toISOString().slice(0, 10);
+}
+
+function travelTime(value: string) {
+  return new Date(value).toLocaleString("en-ZA", {
+    timeZone: "Africa/Johannesburg",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+
+
+export default function TownConnectPassenger({
+  apiUrl,
+  token
+}: {
+  apiUrl: string;
+  token: string;
+}) {
+  const [routes, setRoutes] = useState<Route[]>([]);
+  const [routeId, setRouteId] = useState("");
+  const [date, setDate] = useState(todaySA);
+  const [flexibleTime, setFlexibleTime] = useState(false);
+  const [preferredMinutes, setPreferredMinutes] = useState(480);
+
+  const preferredTime =
+    String(Math.floor(preferredMinutes / 60)).padStart(2, "0") +
+    ":" +
+    String(preferredMinutes % 60).padStart(2, "0");
+
+  const requestMorph =
+    "rounded-full bg-[#e9edf5] text-[#263750] font-semibold " +
+    "shadow-[4px_4px_8px_#c7cbd4,-4px_-4px_8px_#ffffff] " +
+    "dark:bg-[#292e37] dark:text-white " +
+    "dark:shadow-[4px_4px_8px_#171b22,-4px_-4px_8px_#414956] " +
+    "active:scale-[0.97] transition-transform";
+  const [seats, setSeats] = useState(1);
+  const [bookingType, setBookingType] = useState("shared");
+  const [luggage, setLuggage] = useState("none");
+  const [bags, setBags] = useState(1);
+  const [departures, setDepartures] = useState<Departure[]>([]);
+  const [selected, setSelected] = useState<Departure | null>(null);
+  const [reservations, setReservations] = useState<Reservation[]>([]);
+
+  const [chatReservation, setChatReservation] =
+    useState<Reservation | null>(null);
+
+  const chatPreview =
+    process.env.NODE_ENV === "development" &&
+    typeof window !== "undefined" &&
+    window.location.hostname === "localhost" &&
+    new URLSearchParams(window.location.search).get("townPreview") === "1";
+  const [pickup, setPickup] = useState("");
+  const [pickupGps, setPickupGps] = useState<{
+    lat: number;
+    lng: number;
+  } | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [dropoff, setDropoff] = useState("");
+  const [tab, setTab] = useState("find");
+  const [travelRequests, setTravelRequests] = useState<any[]>([]);
+  const [previewRequests, setPreviewRequests] = useState<any[]>([]);
+  const [cancelRequest, setCancelRequest] = useState<any>(null);
+  const [requestFormOpen, setRequestFormOpen] = useState(false);
+
+  const requestCard =
+    "rounded-[20px] bg-[#e9edf5] p-4 " +
+    "shadow-[6px_6px_12px_#c7cbd4,-5px_-5px_12px_#ffffff] " +
+    "dark:bg-[#292e37] " +
+    "dark:shadow-[6px_6px_12px_#171b22,-5px_-5px_12px_#414956]";
+  const [busy, setBusy] = useState(false);
+  const [searched, setSearched] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const route = routes.find(r => String(r.id) === routeId);
+
+  async function api(path: string, body?: object) {
+
+    const preview =
+      process.env.NODE_ENV === "development" &&
+      typeof window !== "undefined" &&
+      window.location.hostname === "localhost" &&
+      new URLSearchParams(window.location.search).get("townPreview") === "1";
+
+    if (preview) {
+
+      if (path === "/waitlist/mine" && !body) {
+        return previewRequests;
+      }
+
+      if (path === "/waitlist" && body) {
+        const payload = body as any;
+
+        const selectedRoute = routes.find(
+          r => String(r.id) === String(payload.route_id)
+        );
+
+        const existing = previewRequests.find(r =>
+          String(r.route_id) === String(payload.route_id) &&
+          r.travel_date === payload.travel_date &&
+          r.status === "waiting"
+        );
+
+        const request = {
+          ...payload,
+          id: existing?.id || Date.now(),
+          origin_town: selectedRoute?.origin_town || "",
+          destination_town: selectedRoute?.destination_town || "",
+          status: "waiting",
+          created_at: new Date().toISOString(),
+          is_preview: true
+        };
+
+        const next = [
+          request,
+          ...previewRequests.filter(r => r.id !== request.id)
+        ];
+
+        setPreviewRequests(next);
+        setTravelRequests(next);
+
+        return request;
+      }
+
+      if (
+        path.startsWith("/waitlist/") &&
+        path.endsWith("/cancel") &&
+        body
+      ) {
+        const id = path.split("/")[2];
+
+        const existing = previewRequests.find(
+          r => String(r.id) === id && r.status === "waiting"
+        );
+
+        if (!existing) {
+          throw new Error("Travel request unavailable.");
+        }
+
+        const cancelled = {...existing, status: "cancelled"};
+
+        const next = previewRequests.map(r =>
+          String(r.id) === id ? cancelled : r
+        );
+
+        setPreviewRequests(next);
+        setTravelRequests(next);
+
+        return cancelled;
+      }
+
+      if (body) {
+        throw new Error("Preview only. No real bookings or requests are submitted.");
+      }
+
+      if (path === "/routes") {
+        return [
+          { id: 1, origin_town: "Upington", destination_town: "Kakamas" },
+          { id: 2, origin_town: "Kakamas", destination_town: "Upington" }
+        ];
+      }
+
+      if (path.startsWith("/departures?")) {
+
+        const query = new URLSearchParams(path.split("?")[1]);
+        const travelDate = query.get("date") || todaySA();
+        const requestedSeats = Number(query.get("seats") || 1);
+
+        return [
+          {
+            departure_id: 90001,
+            driver_name: "Sample standard driver",
+            vehicle_type: "Toyota Corolla",
+            vehicle_color: "Silver",
+            vehicle_category: "standard",
+            vehicle_capacity: 4,
+            available_seats: 4,
+            occupied_seats: 0,
+            seat_fare: 200,
+            private_fare: 800,
+            private_booking_allowed: true,
+            departure_at: `${travelDate}T08:00:00+02:00`,
+            minimum_passengers: 3,
+            status: "published",
+            luggage_policy: "limited"
+          },
+          {
+            departure_id: 90002,
+            driver_name: "Sample XL driver",
+            vehicle_type: "Toyota Rumion",
+            vehicle_color: "White",
+            vehicle_category: "xl",
+            vehicle_capacity: 6,
+            available_seats: 6,
+            occupied_seats: 0,
+            seat_fare: 150,
+            private_fare: 1000,
+            private_booking_allowed: true,
+            departure_at: `${travelDate}T11:00:00+02:00`,
+            minimum_passengers: 4,
+            status: "confirmed",
+            luggage_policy: "allowed"
+          }
+        ].filter(d =>
+          d.available_seats >= requestedSeats &&
+          new Date(d.departure_at).getTime() > Date.now()
+        );
+      }
+
+      if (path === "/reservations/mine") {
+        return [{
+          id: 99001,
+          departure_id: 90002,
+          driver_name: "Sample XL driver",
+          origin_town: "Upington",
+          destination_town: "Kakamas",
+          departure_at: `${todaySA()}T11:00:00+02:00`,
+          pickup_address: "Sample pickup address",
+          dropoff_address: "Sample destination",
+          seat_count: 3,
+          total_fare: 450,
+          status: "reserved",
+          departure_status: "published",
+          driver_confirmed_at: null,
+          booking_type: "shared",
+          payment_status: "unpaid"
+        }];
+      }
+
+      throw new Error("This action is unavailable in preview mode.");
+    }
+    const response = await fetch(
+      `${apiUrl}/regional-connect${path}`,
+      {
+        method: body ? "POST" : "GET",
+        cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json"
+        },
+        ...(body ? { body: JSON.stringify(body) } : {})
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Unable to complete request.");
+    }
+
+    return data;
+  }
+
+  async function action(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+
+    try {
+      await fn();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+
+    api("/routes")
+      .then(data => {
+        if (!active) return;
+        setRoutes(data);
+        if (data.length) setRouteId(String(data[0].id));
+      })
+      .catch(e => {
+        if (active) setError(e.message);
+      });
+
+    return () => { active = false; };
+  }, [apiUrl, token]);
+
+  function resetSearch() {
+    setDepartures([]);
+    setSelected(null);
+    setSearched(false);
+    setNotice("");
+    setError("");
+  }
+
+  function changeTravelDate(days: number) {
+    const next = new Date(`${date}T12:00:00+02:00`);
+    next.setUTCDate(next.getUTCDate() + days);
+    const value = next.toISOString().slice(0, 10);
+
+    if (value < todaySA()) return;
+
+    setDate(value);
+    resetSearch();
+  }
+
+  const formattedTravelDate = new Date(
+    `${date}T12:00:00+02:00`
+  ).toLocaleDateString("en-ZA", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    timeZone: "Africa/Johannesburg"
+  });
+
+  const stepButton =
+    "flex h-12 items-center justify-center rounded-[14px] bg-[#e9edf5] dark:bg-[#242b39] text-[20px] font-bold shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:shadow-none transition active:scale-95 disabled:opacity-40";
+
+  async function search() {
+    await action(async () => {
+      setSelected(null);
+      setSearched(false);
+
+      const query = new URLSearchParams({
+        route_id: routeId,
+        date,
+        seats: String(seats)
+      });
+
+      const data: Departure[] = await api(
+        `/departures?${query}`
+      );
+
+      setDepartures(data.filter(d => {
+        const luggageOK =
+          luggage === "none" ||
+          d.luggage_policy === "allowed" ||
+          (d.luggage_policy === "limited" && luggage === "small");
+
+        const privateOK =
+          bookingType !== "private" ||
+          (d.private_booking_allowed && Number(d.occupied_seats) === 0);
+
+        return luggageOK && privateOK;
+      }));
+
+      setSearched(true); window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  function fare(d: Departure) {
+    return bookingType === "private"
+      ? Number(d.private_fare)
+      : Number(d.seat_fare) * seats;
+  }
+
+  async function loadTravelRequests() {
+    if (busy) return;
+
+    await action(async () => {
+      const rows = await api("/waitlist/mine");
+
+      if (!Array.isArray(rows)) {
+        throw new Error("Unable to load travel requests.");
+      }
+
+      setTravelRequests(rows);
+      setTab("requests");
+    });
+  }
+
+  async function confirmCancelRequest() {
+    if (!cancelRequest || busy) return;
+
+    const id = cancelRequest.id;
+    setCancelRequest(null);
+
+    await action(async () => {
+      await api(`/waitlist/${id}/cancel`, {});
+
+      setTravelRequests(current =>
+        current.map(r =>
+          String(r.id) === String(id)
+            ? {...r, status: "cancelled"}
+            : r
+        )
+      );
+
+      setNotice("Travel request cancelled.");
+    });
+  }
+
+  async function loadReservations() {
+    await action(async () => {
+      setReservations(await api("/reservations/mine"));
+      setTab("mine");
+    });
+  }
+
+  async function useCurrentPickupLocation() {
+    if (locating || busy) return;
+
+    if (!navigator.geolocation) {
+      setError("Location services are unavailable. Please enter your pickup address.");
+      return;
+    }
+
+    setLocating(true);
+    setError("");
+    setNotice("");
+
+    try {
+      const position = await new Promise<GeolocationPosition>(
+        (resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(
+            resolve,
+            reject,
+            {
+              enableHighAccuracy: true,
+              timeout: 15000,
+              maximumAge: 0
+            }
+          );
+        }
+      );
+
+      const lat = position.coords.latitude;
+      const lng = position.coords.longitude;
+
+      const response = await fetch(
+        `${apiUrl}/addresses/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`,
+        { cache: "no-store" }
+      );
+
+      const data = await response.json();
+
+      if (
+        !response.ok ||
+        typeof data.address !== "string" ||
+        data.address.trim().length < 3 ||
+        data.address === "Current Location"
+      ) {
+        throw new Error("Could not identify your address. Please enter it manually.");
+      }
+
+      resetSearch();
+      setPickup(data.address.trim().slice(0, 500));
+      setPickupGps({ lat, lng });
+      setNotice("Pickup location found. Please check your address.");
+    } catch {
+      setError("Could not detect your pickup address. You can still enter it manually.");
+    } finally {
+      setLocating(false);
+    }
+  }
+
+  async function reserve() {
+    if (!selected || pickup.trim().length < 3 || dropoff.trim().length < 3) return;
+
+    await action(async () => {
+      await api("/reservations", {
+        departure_id: selected.departure_id,
+        seat_count: seats,
+        booking_type: bookingType,
+        pickup_address: pickup.trim(),
+        pickup_lat: pickupGps?.lat ?? null,
+        pickup_lng: pickupGps?.lng ?? null,
+        dropoff_address: dropoff.trim(),
+        dropoff_lat: null,
+        dropoff_lng: null,
+        luggage_type: luggage,
+        luggage_count: luggage === "none" ? 0 : bags,
+        expected_total_fare: fare(selected)
+      });
+
+      setSelected(null);
+      setDepartures([]);
+      setSearched(false);
+      setReservations(await api("/reservations/mine"));
+      setTab("mine");
+      setNotice("Seats reserved. Please wait for your driver and departure confirmation.");
+    });
+  }
+
+  async function joinWaitlist() {
+    if (!flexibleTime) {
+      const requestedAt = new Date(
+        `${date}T${preferredTime}:00+02:00`
+      ).getTime();
+
+      if (!Number.isFinite(requestedAt) ||
+          requestedAt <= Date.now()) {
+        setError("Please select a future departure time.");
+        return;
+      }
+    }
+    await action(async () => {
+      await api("/waitlist", {
+        route_id: routeId,
+        travel_date: date,
+        preferred_departure_time: flexibleTime ? null : preferredTime,
+        seat_count: seats,
+        preferred_category: seats > 4 ? "xl" : "any",
+        booking_type: bookingType,
+        luggage_type: luggage,
+        luggage_count: luggage === "none" ? 0 : bags
+      });
+
+      setRequestFormOpen(false);
+      setTab("requests");
+
+      try {
+        const isPreview =
+          process.env.NODE_ENV === "development" &&
+          typeof window !== "undefined" &&
+          window.location.hostname === "localhost" &&
+          new URLSearchParams(window.location.search)
+            .get("townPreview") === "1";
+
+        if (!isPreview) {
+          const rows = await api("/waitlist/mine");
+
+          if (!Array.isArray(rows)) {
+            throw new Error("Invalid request list.");
+          }
+
+          setTravelRequests(rows);
+        }
+
+        setNotice("Travel request saved. You will be notified when a suitable departure becomes available.");
+      } catch {
+        setNotice("Travel request saved. Refresh My requests to view it.");
+      }
+    });
+  }
+
+  return (
+    <section className="mx-auto max-w-xl space-y-3 pb-6">
+
+      <div className="rounded-[18px] bg-gradient-to-br from-[#20364c] via-[#263750] to-[#b85f4c] px-4 py-3 text-white">
+  <div className="flex items-center justify-between gap-3">
+    <div>
+      <h2 className="text-lg font-bold">Town Connect</h2>
+      <p className="mt-0.5 text-[11px] text-[#ffc2ad]">
+        Upington &harr; Kakamas
+      </p>
+        </div>
+
+    <TownConnectNotifications
+      role="passenger"
+      preview={chatPreview}
+      api={api}
+      onOpenNotification={async n => {
+
+        if (n.notification_type === "alternative_available") {
+          setTab("find");
+          return;
+        }
+
+        if (!n.reservation_id) return;
+
+        const rows = await api("/reservations/mine");
+
+        if (!Array.isArray(rows)) {
+          throw new Error("Unable to load reservations.");
+        }
+
+        const reservation = rows.find(
+          (r: Reservation) =>
+            String(r.id) === String(n.reservation_id)
+        );
+
+        if (!reservation) {
+          throw new Error("Reservation could not be found.");
+        }
+
+        setReservations(rows);
+        setTab("mine");
+
+        if (n.notification_type === "new_message") {
+          setChatReservation(reservation);
+        }
+      }}
+    />
+
+  </div>
+</div>
+<div className="grid grid-cols-3 gap-2.5 py-2">
+  <button
+    type="button"
+    disabled={busy}
+    onClick={() => {
+      setTab("find");
+      setError("");
+      setNotice("");
+    }}
+    className={requestMorph + " px-1 py-3 text-[10px] " +
+      (tab === "find" ? "!bg-[#263750] !text-white" : "")}
+  >
+    Find transport
+  </button>
+
+  <button
+    type="button"
+    disabled={busy}
+    onClick={loadReservations}
+    className={requestMorph + " px-1 py-3 text-[10px] " +
+      (tab === "mine" ? "!bg-[#263750] !text-white" : "")}
+  >
+    Reservations
+  </button>
+
+  <button
+    type="button"
+    disabled={busy}
+    onClick={loadTravelRequests}
+    className={requestMorph + " px-1 py-3 text-[10px] " +
+      (tab === "requests" ? "!bg-[#263750] !text-white" : "")}
+  >
+    My requests
+  </button>
+</div>
+
+{error && (
+        <div role="alert" className="rx-inset p-4 text-sm text-red-600 dark:text-red-300">
+          {error}
+        </div>
+      )}
+
+      {notice && (
+        <div role="status" className="rx-surface p-4 text-sm text-green-700 dark:text-green-300">
+          {notice}
+        </div>
+      )}
+
+      {tab === "find" && (
+        <>
+          {!searched && !selected && (<div className="space-y-3"><fieldset disabled={busy} className="space-y-3">
+
+  <div className="flex items-center justify-between gap-3">
+  <div className="flex items-center gap-2">
+    <span className="h-7 w-1 rounded-full bg-gradient-to-b from-[#263750] to-[#ff6846]"/>
+    <h2 className="text-xl font-bold">Where to?</h2>
+  </div>
+
+
+</div>
+
+<div className="rx-surface space-y-3 p-3">
+
+  <div className="flex items-center gap-3">
+    <span className="h-3 w-3 shrink-0 rounded-full border-[3px] border-[#263750] dark:border-white"/>
+
+    <div className="min-w-0 flex-1">
+      <p className="text-[11px] font-bold uppercase tracking-wider text-[#263750] dark:text-[#edf0f6]">
+        Pickup - {route?.origin_town}
+      </p>
+
+      <input
+        className="mt-1 w-full bg-transparent py-2 text-sm outline-none"
+        value={pickup}
+        maxLength={500}
+        placeholder="Enter pickup address"
+        disabled={locating}
+        onChange={e => {
+          setPickup(e.target.value);
+          setPickupGps(null);
+          resetSearch();
+        }}
+      />
+    </div>
+
+
+  </div>
+  <div className="flex items-center gap-2 pl-6 pt-1">
+    <button
+      type="button"
+      disabled={locating || busy}
+      onClick={useCurrentPickupLocation}
+      className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#e9edf5] px-2.5 py-1.5 text-[10px] font-semibold text-[#ef6849] shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] transition active:scale-95 disabled:opacity-50 dark:bg-[#292e37] dark:shadow-[3px_3px_7px_#161a21,-3px_-3px_7px_#3b424e]"
+    >
+      <svg
+        width="13"
+        height="13"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+      >
+        <circle cx="12" cy="12" r="7"/>
+        <circle cx="12" cy="12" r="2"/>
+        <path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>
+      </svg>
+
+      {locating ? "Finding location..." : "Use my current location"}
+    </button>
+
+    {pickupGps && (
+      <span className="text-[10px] font-medium text-green-700 dark:text-green-300">
+        GPS confirmed
+      </span>
+    )}
+  </div>
+
+
+
+  <div className="ml-6 flex items-center gap-2"><div className="flex-1 border-t border-slate-300/60 dark:border-white/10"/><button
+    type="button"
+    disabled={routes.length < 2}
+    onClick={() => {
+      const reverse = routes.find(r =>
+        r.origin_town === route?.destination_town &&
+        r.destination_town === route?.origin_town
+      );
+
+      if (!reverse) return;
+
+      setRouteId(String(reverse.id));
+      setPickup("");
+      setPickupGps(null);
+      setDropoff("");
+      resetSearch();
+    }}
+    className="rounded-[10px] bg-[#e9edf5] px-3 py-1.5 text-[11px] font-bold text-[#ef6849] shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:bg-[#292e37] dark:shadow-[4px_4px_9px_#161a21,-4px_-4px_9px_#3b424e] transition active:scale-95 active:shadow-inner disabled:opacity-40"
+  >
+    &#8645; Reverse
+  </button></div>
+
+  <div className="flex items-center gap-3">
+    <span className="h-3 w-3 shrink-0 rounded bg-[#ff6846]"/>
+
+    <div className="min-w-0 flex-1">
+      <p className="text-[11px] font-bold uppercase tracking-wider text-[#c94c30] dark:text-[#ff9878]">
+        Destination - {route?.destination_town}
+      </p>
+
+      <input
+        className="mt-1 w-full bg-transparent py-2 text-sm outline-none"
+        value={dropoff}
+        maxLength={500}
+        placeholder="Enter destination address"
+        onChange={e => {
+          setDropoff(e.target.value);
+          resetSearch();
+        }}
+      />
+    </div>
+
+
+  </div>
+
+
+</div>
+<div className="rx-inset grid grid-cols-2 gap-1 p-1.5">
+    {[
+      {value:"shared", label:"Shared ride"},
+      {value:"private", label:"Private ride"}
+    ].map(option => (
+      <button
+        key={option.value}
+        type="button"
+        aria-pressed={bookingType === option.value}
+        onClick={() => {
+          setBookingType(option.value);
+          resetSearch();
+        }}
+        className={`rounded-[13px] px-3 py-3 text-[12px] font-bold transition ${
+          bookingType === option.value
+            ? "bg-[#263750] text-white"
+            : "text-[#6c7280] dark:text-white/73"
+        }`}
+      >
+        {option.label}
+      </button>
+    ))}
+  </div>
+
+  <section className="rounded-[24px] bg-[#e9edf5] p-4 shadow-[8px_8px_20px_rgba(31,45,72,0.11),-7px_-7px_18px_rgba(255,255,255,0.95)] dark:bg-[#242b39] dark:shadow-none">
+
+    <p className="text-[8px] font-bold uppercase tracking-[0.14em] opacity-60">
+      Trip details
+    </p>
+
+    <h2 className="mb-3 mt-1 text-[20px] font-bold tracking-tight">
+      Travel date
+    </h2>
+
+
+
+    <div className="grid grid-cols-[42px_1fr_42px] gap-2">
+      <button
+        type="button"
+        aria-label="Previous day"
+        className={stepButton}
+        disabled={date <= todaySA()}
+        onClick={() => changeTravelDate(-1)}
+      >
+        &lsaquo;
+      </button>
+
+      <div className="flex h-11 flex-col items-center justify-center rounded-[12px] bg-[#263750] px-2 text-white">
+  <p className="text-[15px] font-bold">
+    {formattedTravelDate}
+  </p>
+  <p className="text-[9px] font-semibold text-[#ffb49c]">
+    {date === todaySA() ? "Today" : date}
+  </p>
+</div>
+
+      <button
+        type="button"
+        aria-label="Next day"
+        className={stepButton}
+        onClick={() => changeTravelDate(1)}
+      >
+        &rsaquo;
+      </button>
+    </div>
+
+    <div className="rx-inset mt-3 rounded-[12px] border-l-[3px] border-[#ff6846] px-3 py-2.5">
+      <p className="text-[10px] font-bold">
+        Choose an available departure
+      </p>
+      <p className="mt-1 text-[9px] leading-4 opacity-70">
+        Drivers publish their departure times.
+        Select a journey that suits you.
+      </p>
+    </div>
+
+  </section>
+
+  <RouteXPassengerCapacity
+    passengerCount={seats}
+    disabled={busy}
+    onChange={count => {
+      setSeats(count);
+      resetSearch();
+    }}
+  />
+
+  <p className="px-1 text-[10px] opacity-60">
+    Shared seats are available in both standard and XL vehicles,
+    subject to availability.
+  </p>
+
+  <section className="rx-surface space-y-3 p-4">
+    <p className="text-[9px] font-bold uppercase tracking-widest opacity-60">
+      Luggage
+    </p>
+
+    <div className="rx-inset grid grid-cols-3 gap-1 p-1.5">
+      {[
+        {value:"none", label:"None"},
+        {value:"small", label:"Small"},
+        {value:"standard", label:"Standard"}
+      ].map(option => (
+        <button
+          key={option.value}
+          type="button"
+          aria-pressed={luggage === option.value}
+          onClick={() => {
+            setLuggage(option.value);
+            resetSearch();
+          }}
+          className={`rounded-xl px-2 py-3 text-[11px] font-semibold ${
+            luggage === option.value
+              ? "bg-[#263750] text-white"
+              : "opacity-70"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+
+    {luggage !== "none" && (
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex-1 text-xs font-semibold">
+          Number of bags
+        </span>
+
+        <button
+          type="button"
+          aria-label="Remove bag"
+          className={stepButton + " w-10"}
+          disabled={bags <= 1}
+          onClick={() => {
+            setBags(Math.max(1, bags - 1));
+            resetSearch();
+          }}
+        >
+          &minus;
+        </button>
+
+        <span className="rx-inset px-4 py-3 font-bold">
+          {bags}
+        </span>
+
+        <button
+          type="button"
+          aria-label="Add bag"
+          className={stepButton + " w-10"}
+          disabled={bags >= 12}
+          onClick={() => {
+            setBags(Math.min(12, bags + 1));
+            resetSearch();
+          }}
+        >
+          +
+        </button>
+      </div>
+    )}
+  </section>
+
+</fieldset>
+
+            <button
+              className={primary}
+              disabled={busy || !routeId || !date || date < todaySA()}
+              onClick={search}
+            >
+              {busy ? "Please wait..." : "Find available drivers"}
+</button>
+
+<p className="text-center text-[11px] text-[#657084] dark:text-[#b1bccb]">
+  Pay your driver directly in cash.
+</p>
+          </div>
+
+           )}
+          {searched && !selected && (
+            <section className="space-y-3">
+
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-xl font-bold tracking-tight">
+                  Available drivers
+                </h2>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={resetSearch}
+                  className="rounded-[10px] bg-[#e9edf5] px-3 py-2 text-[11px] font-bold text-[#ef6849] shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:bg-[#292e37] dark:shadow-[4px_4px_9px_#161a21,-4px_-4px_9px_#3b424e] active:scale-95"
+                >
+                  &larr; Change search
+                </button>
+              </div>
+
+              <div className="rounded-[14px] border-l-[3px] border-[#ef6849] bg-[#dce4ef] px-3 py-2.5 text-[#263750] shadow-[4px_4px_10px_#c7cbd4,-4px_-4px_10px_#ffffff] dark:bg-[#303c4e] dark:text-white dark:shadow-none">
+                <p className="text-sm font-semibold">
+                  {route?.origin_town} &rarr; {route?.destination_town}
+                </p>
+                <p className="mt-1 text-[12px] font-medium text-[#52647c] dark:text-[#c5cfde]">
+                  {formattedTravelDate} &middot; {seats} {seats === 1 ? "passenger" : "passengers"} &middot; {bookingType === "private" ? "Private" : "Shared"}
+                </p>
+              </div>
+
+              <p className="px-1 text-[11px] font-semibold text-[#657084] dark:text-[#b1bccb]">
+                {departures.length} {departures.length === 1 ? "departure" : "departures"} available
+              </p>
+
+              {departures.map(d => (
+                <article
+                  key={d.departure_id}
+                  className="rounded-[18px] border border-white/80 bg-[#e9edf5] p-3.5 shadow-[6px_6px_15px_#c7cbd4,-6px_-6px_15px_#ffffff] dark:border-white/5 dark:bg-[#292e37] dark:shadow-[6px_6px_15px_#161a21,-6px_-6px_15px_#3b424e]"
+                >
+
+                  <div className="flex items-center gap-3">
+
+                    {d.profile_image ? (
+                      <img
+                        src={d.profile_image}
+                        alt={d.driver_name}
+                        className="h-12 w-12 shrink-0 rounded-full border-2 border-white object-cover"
+                      />
+                    ) : (
+                      <div className="rx-inset grid h-12 w-12 shrink-0 place-items-center rounded-full text-[#ef6849]">
+                        <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+                          <circle cx="12" cy="8" r="4"/>
+                          <path d="M4 21v-2a8 8 0 0 1 16 0v2"/>
+                        </svg>
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-[15px] font-bold">
+                        {d.driver_name}
+                      </h3>
+
+                      <p className="text-[11px] text-[#657084] dark:text-[#b1bccb]">
+                        {d.vehicle_color} {d.vehicle_type}
+                      </p>
+
+                      <p className="mt-0.5 text-[11px] font-medium text-[#657084] dark:text-[#b1bccb]">
+                        {d.vehicle_category === "xl" ? "XL" : "Standard"}
+                        {" - "}{d.available_seats} of {d.vehicle_capacity} seats available
+</p>
+
+<div
+  className="mt-2 flex flex-wrap items-center gap-1.5"
+  role="img"
+  aria-label={`${d.available_seats} of ${d.vehicle_capacity} seats available`}
+>
+  {Array.from(
+    { length: Number(d.vehicle_capacity) },
+    (_, index) => (
+      <svg
+        key={index}
+        width="19"
+        height="21"
+        viewBox="0 0 26 28"
+        aria-hidden="true"
+        className={
+          index < Number(d.available_seats)
+            ? "text-[#32966b] dark:text-[#65c99a]"
+            : "text-[#a7afbc] dark:text-[#596474]"
+        }
+        fill="currentColor"
+      >
+        <rect x="6" y="2" width="14" height="15" rx="4"/>
+        <rect x="3" y="12" width="4" height="10" rx="2"/>
+        <rect x="19" y="12" width="4" height="10" rx="2"/>
+        <rect x="6" y="18" width="14" height="6" rx="2"/>
+        <rect x="7" y="24" width="3" height="3" rx="1"/>
+        <rect x="16" y="24" width="3" height="3" rx="1"/>
+      </svg>
+    )
+  )}
+</div>
+                    </div>
+
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-[54px_minmax(0,1fr)_auto] items-center gap-2">
+
+                    <div className="rounded-[10px] bg-[#263750] px-1.5 py-1.5 text-center text-white">
+                      <p className="text-[9px] text-[#c5cfde]">
+                        Departure
+                      </p>
+                      <p className="text-sm font-semibold tabular-nums">
+                        {new Date(d.departure_at).toLocaleTimeString("en-ZA", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          hour12: false,
+                          timeZone: "Africa/Johannesburg"
+                        })}
+                      </p>
+                    </div>
+
+                    <div className="min-w-0 space-y-1.5">
+
+
+
+                      <div className="flex items-center gap-1.5 text-[10px] leading-tight text-[#657084] dark:text-[#b1bccb]">
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.6"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className="h-4 w-4 shrink-0"
+    aria-hidden="true"
+  >
+    <rect x="5" y="7" width="14" height="14" rx="2"/>
+    <path d="M9 7V3h6v4M9 10v8M15 10v8"/>
+    <path d="M8 21v1M16 21v1"/>
+  </svg>
+
+  <span>{d.luggage_policy === "allowed"
+                          ? "Luggage allowed"
+                          : d.luggage_policy === "limited"
+                            ? "Limited luggage"
+                            : "No luggage"}</span>
+</div>
+
+                    </div>
+
+                    <div className="shrink-0 space-y-0.5 text-right">
+                      <p className="text-xl font-bold leading-tight text-[#d45739] dark:text-[#ff9878]">
+                        R{fare(d).toFixed(0)}
+                      </p>
+
+                      <p className="mt-0.5 text-[10px] font-semibold text-[#263750] dark:text-[#dce4ef]">
+                        Total for {seats} {seats === 1 ? "passenger" : "passengers"}
+                      </p>
+                      <p className="text-[10px] text-[#657084] dark:text-[#b1bccb]">
+                        {bookingType === "private"
+                          ? "Private vehicle"
+                          : `R${Number(d.seat_fare).toFixed(0)} per seat`}
+                      </p>
+                    </div>
+
+                  </div>
+
+                  <div className={
+  "mt-3 rounded-xl px-3 py-2 " +
+  (d.status === "confirmed"
+    ? "bg-[#dcebe3] text-[#25835c] dark:bg-green-950/30 dark:text-green-300"
+    : "bg-[#e5dfd2] text-[#92651e] dark:bg-amber-950/30 dark:text-amber-300")
+}>
+  <div className="flex items-center gap-2 text-[11px] font-semibold">
+    <span className="h-2 w-2 shrink-0 rounded-full bg-current"/>
+    {d.status === "confirmed"
+      ? "Journey confirmed"
+      : "Journey not yet confirmed"}
+  </div>
+
+  {d.status !== "confirmed" && (
+    <p className="mt-1 text-[10px] leading-relaxed text-[#657084] dark:text-[#b1bccb]">
+      Reserve now. Wait for driver confirmation.
+    </p>
+  )}
+</div>
+
+{d.luggage_notes && (
+                    <p className="mt-2 text-[11px] text-[#657084] dark:text-[#b1bccb]">
+                      {d.luggage_notes}
+                    </p>
+                  )}
+
+                  <div className="mt-3 border-t border-slate-300/50 pt-3 dark:border-white/10">
+
+
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setSelected(d);
+                        setError("");
+                        setNotice("");
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="w-full rounded-full bg-[#ef6849] px-4 py-2.5 text-[12px] font-semibold text-white shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:shadow-[4px_4px_9px_#171b22,-4px_-4px_9px_#414956] transition active:scale-[0.98] disabled:opacity-50"
+                    >
+                      Select driver &rsaquo;
+                    </button>
+
+                  </div>
+                </article>
+              ))}
+
+              <p className="text-center text-[11px] text-[#657084] dark:text-[#b1bccb]">
+                Pay your driver directly in cash.
+              </p>
+
+            </section>
+          )}
+
+          {searched && !selected && departures.length > 0 && (
+  <button
+    type="button"
+    disabled={busy}
+    className={requestMorph + " w-full px-4 py-3 text-xs"}
+    onClick={() => setRequestFormOpen(v => !v)}
+  >
+    {requestFormOpen
+      ? "Close travel request"
+      : "Need a different departure time?"}
+  </button>
+)}
+
+{searched && !selected &&
+  (!departures.length || requestFormOpen) && (
+            <div className="rx-surface space-y-3 p-5">
+              <h3 className="font-semibold">
+  {departures.length
+    ? "Request a different departure"
+    : "No suitable departures yet"}
+</h3>
+              <p className={muted}>
+                Let drivers know when you need transport.
+              </p>
+              <div className="space-y-4 py-2">
+  <p className="text-xs font-semibold">
+    Preferred departure time
+  </p>
+
+  <div className="grid grid-cols-2 gap-3">
+    <button
+      type="button"
+      disabled={busy}
+      aria-pressed={!flexibleTime}
+      onClick={() => setFlexibleTime(false)}
+      className={requestMorph + " px-3 py-2.5 text-xs " +
+        (!flexibleTime ? "!bg-[#263750] !text-white" : "")}
+    >
+      Specific time
+    </button>
+
+    <button
+      type="button"
+      disabled={busy}
+      aria-pressed={flexibleTime}
+      onClick={() => setFlexibleTime(true)}
+      className={requestMorph + " px-3 py-2.5 text-xs " +
+        (flexibleTime ? "!bg-[#263750] !text-white" : "")}
+    >
+      Flexible time
+    </button>
+  </div>
+
+  {!flexibleTime ? (
+    <div className="flex items-center justify-center gap-4 py-2">
+      <button
+        type="button"
+        aria-label="Earlier departure time"
+        disabled={busy}
+        className={requestMorph + " h-10 w-10 text-xl"}
+        onClick={() =>
+          setPreferredMinutes(m => (m + 1435) % 1440)
+        }
+      >
+        &minus;
+      </button>
+
+      <div
+        className="min-w-[100px] rounded-[16px] bg-[#263750] px-4 py-2.5 text-center text-white"
+        style={{
+          boxShadow: "4px 4px 9px rgba(0,0,0,0.22), -3px -3px 7px rgba(255,255,255,0.15)"
+        }}
+      >
+        <span className="text-lg font-semibold tabular-nums">
+          {preferredTime}
+        </span>
+      </div>
+
+      <button
+        type="button"
+        aria-label="Later departure time"
+        disabled={busy}
+        className={requestMorph + " h-10 w-10 text-xl"}
+        onClick={() =>
+          setPreferredMinutes(m => (m + 5) % 1440)
+        }
+      >
+        +
+      </button>
+    </div>
+  ) : (
+    <p className="text-xs leading-relaxed opacity-70">
+      Any suitable departure on your selected travel date.
+    </p>
+  )}
+
+  <div className="rounded-[14px] bg-[#dce4ef] p-3 text-xs leading-relaxed text-[#263750] dark:bg-[#303c4e] dark:text-white">
+    Drivers will see your request and can publish a suitable
+    departure. This is not a confirmed booking.
+  </div>
+
+  <button
+    type="button"
+    disabled={busy}
+    onClick={joinWaitlist}
+    className={requestMorph + " w-full !bg-[#ef6849] !text-white px-4 py-3 text-xs disabled:opacity-50"}
+  >
+    {busy ? "Please wait..." : "Submit travel request"}
+  </button>
+</div>
+            </div>
+          )}
+
+          {selected && (
+  <section className="mx-auto w-full max-w-[380px] space-y-3 rounded-[20px] border border-white/80 bg-[#e9edf5] p-3 shadow-[7px_7px_16px_#c7cbd4,-7px_-7px_16px_#ffffff] dark:border-white/5 dark:bg-[#292e37] dark:shadow-[7px_7px_16px_#161a21,-7px_-7px_16px_#3b424e]">
+
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="text-[13px] font-semibold">
+        Review reservation
+      </h3>
+
+      <button
+        type="button"
+        disabled={busy}
+        onClick={() => {
+          setSelected(null);
+          setError("");
+          setNotice("");
+        }}
+        className="rounded-lg bg-[#e9edf5] px-3 py-2 text-[10px] font-semibold text-[#c94c30] shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] dark:bg-[#292e37] dark:text-[#ff9878] dark:shadow-[3px_3px_7px_#161a21,-3px_-3px_7px_#3b424e] active:scale-95"
+      >
+        &larr; Drivers
+      </button>
+    </div>
+
+    <div className="flex items-center gap-2.5">
+
+      {selected.profile_image ? (
+        <img
+          src={selected.profile_image}
+          alt={selected.driver_name}
+          className="h-10 w-10 shrink-0 rounded-full border border-white object-cover"
+        />
+      ) : (
+        <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#e9edf5] text-[#ef6849] shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] dark:bg-[#292e37] dark:shadow-[3px_3px_7px_#161a21,-3px_-3px_7px_#3b424e]">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
+            <circle cx="12" cy="8" r="4"/>
+            <path d="M4 21v-2a8 8 0 0 1 16 0v2"/>
+          </svg>
+        </div>
+      )}
+
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-semibold">
+          {selected.driver_name}
+        </p>
+
+        <p className="text-[11px] text-[#657084] dark:text-[#b1bccb]">
+          {selected.vehicle_color} {selected.vehicle_type}
+        </p>
+
+        <p className={`mt-0.5 text-[10px] font-medium ${
+          selected.status === "confirmed"
+            ? "text-[#278653] dark:text-green-300"
+            : "text-[#956619] dark:text-amber-300"
+        }`}>
+          {selected.status === "confirmed"
+            ? "Confirmed departure"
+            : "Awaiting departure confirmation"}
+        </p>
+      </div>
+    </div>
+
+    <div className="flex items-center justify-between gap-2 rounded-[12px] bg-[#e9edf5] p-2.5 shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:bg-[#292e37] dark:shadow-[4px_4px_9px_#161a21,-4px_-4px_9px_#3b424e]">
+
+      <div>
+        <p className="text-[10px] font-medium uppercase text-[#657084] dark:text-[#b1bccb]">
+          Travel date
+        </p>
+        <p className="mt-0.5 text-[12px] font-semibold">
+          {formattedTravelDate}
+        </p>
+      </div>
+
+      <div className="rounded-lg bg-[#263750] px-3 py-1.5 text-center text-white">
+        <p className="text-[9px] text-[#c5cfde]">
+          Departure
+        </p>
+        <p className="text-[15px] font-semibold">
+          {new Date(selected.departure_at).toLocaleTimeString("en-ZA", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+            timeZone: "Africa/Johannesburg"
+          })}
+        </p>
+      </div>
+
+    </div>
+
+    <div className="rounded-[12px] bg-[#e9edf5] p-2.5 shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:bg-[#292e37] dark:shadow-[4px_4px_9px_#161a21,-4px_-4px_9px_#3b424e]">
+
+      <div className="relative space-y-2 pl-5">
+
+        <div className="absolute bottom-5 left-[4px] top-3 border-l border-dashed border-[#a7b3c3]"/>
+
+        <div className="relative">
+          <span className="absolute -left-5 top-1 h-2.5 w-2.5 rounded-full border-2 border-[#263750] bg-[#e9edf5] dark:border-white dark:bg-[#292e37]"/>
+
+          <p className="text-[10px] font-semibold uppercase text-[#263750] dark:text-white">
+            Pickup - {route?.origin_town}
+          </p>
+
+          <p className="mt-0.5 break-words text-[12px] leading-4">
+            {pickup || "Address required"}
+          </p>
+        </div>
+
+        <div className="border-t border-slate-300/50 dark:border-white/10"/>
+
+        <div className="relative">
+          <span className="absolute -left-5 top-1 h-2.5 w-2.5 rounded-sm bg-[#ef6849]"/>
+
+          <p className="text-[10px] font-semibold uppercase text-[#c94c30] dark:text-[#ff9878]">
+            Destination - {route?.destination_town}
+          </p>
+
+          <p className="mt-0.5 break-words text-[12px] leading-4">
+            {dropoff || "Address required"}
+          </p>
+        </div>
+
+      </div>
+    </div>
+
+    {(pickup.trim().length < 3 || dropoff.trim().length < 3) && (
+      <div className="flex flex-wrap items-center justify-between gap-1 px-1">
+
+        <span className="text-[10px] font-medium text-[#956619] dark:text-amber-300">
+          Pickup and destination required
+        </span>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={resetSearch}
+          className="text-[10px] font-semibold text-[#c94c30] dark:text-[#ff9878]"
+        >
+          Edit locations &rsaquo;
+        </button>
+
+      </div>
+    )}
+
+    <div className="grid grid-cols-3 gap-2">
+
+      <div className="flex flex-col items-center gap-1 rounded-lg bg-[#e9edf5] px-1 py-2 text-center shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] dark:bg-[#292e37] dark:shadow-[3px_3px_7px_#161a21,-3px_-3px_7px_#3b424e]">
+
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef6849" strokeWidth="1.7">
+          <circle cx="9" cy="7" r="3"/>
+          <path d="M2 21v-3a7 7 0 0 1 14 0v3M17 4a3 3 0 0 1 0 6M22 21v-3a6 6 0 0 0-4-6"/>
+        </svg>
+
+        <p className="text-[10px] font-medium">
+          {seats} {seats === 1 ? "passenger" : "passengers"}
+        </p>
+
+      </div>
+
+      <div className="flex flex-col items-center gap-1 rounded-lg bg-[#e9edf5] px-1 py-2 text-center shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] dark:bg-[#292e37] dark:shadow-[3px_3px_7px_#161a21,-3px_-3px_7px_#3b424e]">
+
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef6849" strokeWidth="1.7">
+          <path d="M5 11 7 5h10l2 6M4 11h16v7H4zM7 18v2m10-2v2M7 14h.01M17 14h.01"/>
+        </svg>
+
+        <p className="text-[10px] font-medium">
+          {bookingType === "private" ? "Private ride" : "Shared ride"}
+        </p>
+
+      </div>
+
+      <div className="flex flex-col items-center gap-1 rounded-lg bg-[#e9edf5] px-1 py-2 text-center shadow-[3px_3px_7px_#c7cbd4,-3px_-3px_7px_#ffffff] dark:bg-[#292e37] dark:shadow-[3px_3px_7px_#161a21,-3px_-3px_7px_#3b424e]">
+
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ef6849" strokeWidth="1.7">
+          <rect x="5" y="6" width="14" height="15" rx="3"/>
+          <path d="M9 6V3h6v3M9 10v7m6-7v7"/>
+        </svg>
+
+        <p className="text-[10px] font-medium">
+          {luggage === "none" ? "No luggage" : `${bags} bag(s)`}
+        </p>
+
+      </div>
+
+    </div>
+
+    <div className="relative border-t border-dashed border-[#a7b3c3]">
+      <span className="absolute -left-4 -top-1.5 h-3 w-3 rounded-full bg-[#e9edf5] dark:bg-[#262b34]"/>
+      <span className="absolute -right-4 -top-1.5 h-3 w-3 rounded-full bg-[#e9edf5] dark:bg-[#262b34]"/>
+    </div>
+
+    <div className="flex items-center justify-between gap-2">
+
+      <div>
+        <p className="text-[12px] font-semibold">
+          Total fare
+        </p>
+
+        <p className="text-[10px] text-[#52647c] dark:text-[#b1bccb]">
+          {bookingType === "private"
+            ? "Private vehicle"
+            : `${seats} seat(s) x R${Number(selected.seat_fare).toFixed(0)}`}
+        </p>
+
+        <p className="mt-1 text-[10px] font-medium text-[#278653] dark:text-green-300">
+          Pay driver directly in cash
+        </p>
+      </div>
+
+      <p className="text-[22px] font-bold text-[#c94c30] dark:text-[#ff9878]">
+        R{fare(selected).toFixed(0)}
+      </p>
+
+    </div>
+
+    <button
+      type="button"
+      className="w-full rounded-[10px] bg-[#ef6849] px-3 py-2.5 text-[12px] font-semibold text-white shadow-[3px_3px_8px_rgba(239,104,73,0.3)] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+      disabled={
+        busy ||
+        pickup.trim().length < 3 ||
+        dropoff.trim().length < 3
+      }
+      onClick={reserve}
+    >
+      Confirm reservation &rsaquo;
+    </button>
+
+  </section>
+)}
+        </>
+      )}
+
+      {tab === "requests" && (
+  <div className="space-y-4">
+
+    <div className="flex items-center justify-between gap-3 py-1">
+      <div>
+        <h3 className="text-base font-bold">My travel requests</h3>
+        <p className="text-[11px] opacity-60">
+          {travelRequests.filter(r => r.status === "waiting").length}
+          {" active requests"}
+        </p>
+      </div>
+
+      <button
+        type="button"
+        disabled={busy}
+        onClick={loadTravelRequests}
+        className={requestMorph + " px-4 py-2 text-xs"}
+      >
+        Refresh
+      </button>
+    </div>
+
+    {!travelRequests.length && (
+      <div className={requestCard + " space-y-4 text-center"}>
+        <p className="text-sm font-semibold">
+          No travel requests yet
+        </p>
+
+        <p className="text-xs opacity-70">
+          Search for transport or request a suitable departure.
+        </p>
+
+        <button
+          type="button"
+          className={requestMorph + " w-full px-4 py-3 text-xs"}
+          onClick={() => setTab("find")}
+        >
+          Find transport
+        </button>
+      </div>
+    )}
+
+    {travelRequests.map(item => {
+      const waiting = item.status === "waiting";
+      const matched = item.status === "matched";
+
+      const travelDate = String(item.travel_date).slice(0, 10);
+
+      const formattedDate = new Date(
+        `${travelDate}T12:00:00+02:00`
+      ).toLocaleDateString("en-ZA", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        timeZone: "Africa/Johannesburg"
+      });
+
+      const time = item.preferred_departure_time
+        ? String(item.preferred_departure_time).slice(0, 5)
+        : "Flexible";
+
+      const status = waiting
+        ? "Waiting for departure"
+        : matched
+          ? "Reservation made"
+          : item.status === "cancelled"
+            ? "Cancelled"
+            : item.status === "expired"
+              ? "Expired"
+              : String(item.status);
+
+      const statusColor = waiting
+        ? "text-amber-600 dark:text-amber-400"
+        : matched
+          ? "text-green-600 dark:text-green-400"
+          : "text-slate-500 dark:text-slate-400";
+
+      return (
+        <article key={item.id} className={requestCard}>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold uppercase tracking-wide opacity-70">
+              {formattedDate}
+            </span>
+
+            <span className="rounded-xl bg-[#263750] px-3 py-1.5 text-xs font-semibold text-white">
+              {time}
+            </span>
+          </div>
+
+          <div className="my-4 flex items-center justify-between gap-3">
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-green-500"/>
+                <span className="text-sm font-semibold">
+                  {item.origin_town}
+                </span>
+              </div>
+
+              <div className="ml-[4px] h-3 border-l border-dashed border-slate-400"/>
+
+              <div className="flex items-center gap-2">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#ef6849]"/>
+                <span className="text-sm font-semibold">
+                  {item.destination_town}
+                </span>
+              </div>
+            </div>
+
+            <div className="shrink-0 text-center text-green-600 dark:text-green-400">
+              <div className="flex items-center justify-center gap-1.5">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  className="h-4 w-4"
+                >
+                  <circle cx="12" cy="7" r="3"/>
+                  <path d="M5 21v-3a7 7 0 0 1 14 0v3"/>
+                </svg>
+
+                <span className="text-lg font-semibold">
+                  {item.seat_count}
+                </span>
+              </div>
+
+              <p className="text-[10px]">
+                {Number(item.seat_count) === 1
+                  ? "Seat needed"
+                  : "Seats needed"}
+              </p>
+            </div>
+          </div>
+
+          <div className="border-t border-slate-300/70 pt-3 dark:border-white/10">
+
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] opacity-70">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                className="h-4 w-4"
+              >
+                <rect x="5" y="7" width="14" height="14" rx="2"/>
+                <path d="M9 7V4h6v3M9 10v8M15 10v8"/>
+              </svg>
+
+              <span>
+                {item.luggage_type === "none"
+                  ? "No luggage"
+                  : `${item.luggage_count} ${item.luggage_type} ${Number(item.luggage_count) === 1 ? "bag" : "bags"}`}
+              </span>
+
+              <span>&middot;</span>
+
+              <span>
+                {item.booking_type === "private"
+                  ? "Private journey"
+                  : "Shared journey"}
+              </span>
+
+              {item.is_preview && (
+                <span className="text-[10px]">Sample request</span>
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <span className={"flex items-center gap-1.5 text-[11px] font-semibold " + statusColor}>
+                <span className="h-2 w-2 rounded-full bg-current"/>
+                {status}
+              </span>
+
+              {waiting && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setCancelRequest(item)}
+                  className={requestMorph + " px-3 py-2 text-[11px] !text-red-600 dark:!text-red-400"}
+                >
+                  Cancel request
+                </button>
+              )}
+            </div>
+          </div>
+        </article>
+      );
+    })}
+  </div>
+)}
+
+{cancelRequest && (
+  <div
+    className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 p-5 backdrop-blur-sm"
+    onClick={() => setCancelRequest(null)}
+  >
+    <div
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="cancel-travel-title"
+      className={requestCard + " w-full max-w-[340px] space-y-4"}
+      onClick={e => e.stopPropagation()}
+    >
+      <h3 id="cancel-travel-title" className="text-base font-bold">
+        Cancel travel request?
+      </h3>
+
+      <p className="text-xs leading-relaxed opacity-80">
+        Drivers will no longer see this request.
+        You can submit another request at any time.
+      </p>
+
+      <div className="grid grid-cols-2 gap-3">
+        <button
+          type="button"
+          className={requestMorph + " px-3 py-3 text-xs"}
+          onClick={() => setCancelRequest(null)}
+        >
+          Keep request
+        </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          className={requestMorph + " !bg-[#ef6849] !text-white px-3 py-3 text-xs"}
+          onClick={confirmCancelRequest}
+        >
+          Yes, cancel
+        </button>
+      </div>
+    </div>
+  </div>
+)}
+
+{chatReservation && (
+  <TownConnectChat
+    key={String(chatReservation.id)}
+    role="passenger"
+    reservationId={chatReservation.id}
+    name={chatReservation.driver_name || "Your driver"}
+    journey={`${chatReservation.origin_town} - ${chatReservation.destination_town} | ${travelTime(chatReservation.departure_at)}`}
+    preview={chatPreview}
+    previewCanSend={["reserved", "confirmed", "boarded"].includes(chatReservation.status)}
+    api={api}
+    onClose={() => setChatReservation(null)}
+  />
+)}
+
+{tab === "mine" && (
+        <>
+          <button
+            className={secondary}
+            disabled={busy}
+            onClick={loadReservations}
+          >
+            Refresh reservations
+          </button>
+
+          {!reservations.length && (
+            <div className="rx-surface p-5 text-sm">
+              No Town Connect reservations yet.
+            </div>
+          )}
+
+          {reservations.map(r => (
+            <article key={r.id} className="rx-surface space-y-3 p-5">
+
+              <h3 className="font-semibold">
+                {r.origin_town} &rarr; {r.destination_town}
+              </h3>
+
+              <p className={muted}>{travelTime(r.departure_at)}</p>
+              <p className="text-sm">Driver: {r.driver_name}</p>
+
+              <div className="rx-inset space-y-2 p-4 text-sm">
+                <p>Pickup: {r.pickup_address}</p>
+                <p>Drop-off: {r.dropoff_address}</p>
+                <p>Seats: {r.seat_count}</p>
+                <p>Cash fare: R{Number(r.total_fare).toFixed(0)}</p>
+                <p>
+                  Status: {
+                    ["reserved", "confirmed"].includes(r.status)
+                      ? !r.driver_confirmed_at
+                        ? "Awaiting driver confirmation"
+                        : r.departure_status === "published"
+                          ? "Awaiting departure confirmation"
+                          : "Confirmed"
+                      : r.status.replace(/_/g, " ")
+                  }
+                </p>
+              </div>
+
+            <button
+  type="button"
+  disabled={busy}
+  onClick={() => setChatReservation(r)}
+  className={requestMorph + " flex w-full items-center justify-center gap-2 px-4 py-3 text-xs"}
+>
+  <svg viewBox="0 0 24 24" className="h-4 w-4"
+    fill="none" stroke="currentColor" strokeWidth="1.7"
+    strokeLinecap="round" strokeLinejoin="round"
+    aria-hidden="true">
+    <path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l2-5a8.5 8.5 0 1 1 15-3.5Z"/>
+  </svg>
+
+  {["reserved", "confirmed", "boarded"].includes(r.status)
+    ? "Message driver"
+    : "View conversation"}
+</button>
+<TownConnectReservationActions
+  reservation={r}
+  preview={chatPreview}
+  api={api}
+  onUpdated={async updated => {
+    if (chatPreview) {
+      setReservations(current =>
+        current.map(item =>
+          String(item.id) === String(r.id)
+            ? { ...item, ...updated }
+            : item
+        )
+      );
+    } else {
+      const rows = await api("/reservations/mine");
+
+      if (!Array.isArray(rows)) {
+        throw new Error("Unable to refresh reservations.");
+      }
+
+      setReservations(rows);
+    }
+  }}
+/>
+
+
+            </article>
+          ))}
+        </>
+      )}
+
+
+
+    </section>
+  );
+}

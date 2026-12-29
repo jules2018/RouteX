@@ -83,9 +83,15 @@ async function sendAccountPush({
 
     let sent = 0;
 
+    const isTownConnectAlert =
+      String(type || "").startsWith("town_connect_");
+
     const isBookingAlert =
-      role === "driver" &&
-      ["new_fare_request", "new_delivery"].includes(type);
+      isTownConnectAlert ||
+      (
+        role === "driver" &&
+        ["new_fare_request", "new_delivery"].includes(type)
+      );
 
     const bookingDevices = result.rows.filter(device => {
       return isBookingAlert &&
