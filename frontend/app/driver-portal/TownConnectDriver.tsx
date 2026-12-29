@@ -1066,6 +1066,39 @@ export default function TownConnectDriver() {
                               <p className="shrink-0 text-xs font-bold text-[#16803d] dark:text-[#4ade80]">R{p.total_fare}</p>
                             </div>
                             <p className="flex items-start gap-2 text-xs leading-relaxed opacity-90"><span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#22c55e]"/><span className="min-w-0 break-words"><span className="block text-[10px] opacity-70">Pickup</span><span className="block">{p.pickup_address || "Not provided"}</span></span></p>
+
+                            {["reserved","confirmed"].includes(p.status) &&
+                              (p.pickup_address || (p.pickup_lat != null && p.pickup_lng != null)) && (
+                              <a
+                                href={`https://www.google.com/maps/dir/?api=1&travelmode=driving&dir_action=navigate&destination=${encodeURIComponent(
+                                  p.pickup_lat != null &&
+                                  p.pickup_lng != null &&
+                                  Number.isFinite(Number(p.pickup_lat)) &&
+                                  Number.isFinite(Number(p.pickup_lng)) &&
+                                  Math.abs(Number(p.pickup_lat)) <= 90 &&
+                                  Math.abs(Number(p.pickup_lng)) <= 180 &&
+                                  !(Number(p.pickup_lat) === 0 && Number(p.pickup_lng) === 0)
+                                    ? `${p.pickup_lat},${p.pickup_lng}`
+                                    : `${p.pickup_address}, ${d.origin_town}, South Africa`
+                                )}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-br from-[#29965d] to-[#197442] px-3 py-2.5 text-[11px] font-semibold text-white tc-raised active:scale-[0.98]"
+                              >
+                                <svg
+                                  viewBox="0 0 24 24"
+                                  className="h-4 w-4"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.8"
+                                  strokeLinejoin="round"
+                                  aria-hidden="true"
+                                >
+                                  <path d="m21 3-7 18-4-7-7-4 18-7Z"/>
+                                </svg>
+                                Navigate to passenger
+                              </a>
+                            )}
                             <p className="flex items-start gap-2 text-xs leading-relaxed opacity-90"><span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[#ef6849]"/><span className="min-w-0 break-words"><span className="block text-[10px] opacity-70">Drop-off</span><span className="block">{p.dropoff_address || "Not provided"}</span></span></p>
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                               <span className="opacity-70">{p.seat_count} {Number(p.seat_count) === 1 ? "seat" : "seats"}</span>

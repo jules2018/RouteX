@@ -559,12 +559,19 @@ export default function TownConnectPassenger({
             reject,
             {
               enableHighAccuracy: true,
-              timeout: 15000,
+              timeout: 25000,
               maximumAge: 0
             }
           );
         }
       );
+
+      if (!Number.isFinite(position.coords.accuracy) ||
+          position.coords.accuracy > 100) {
+        throw new Error(
+          "Your GPS location is not accurate enough. Enable precise location, move near a window or outdoors, and try again."
+        );
+      }
 
       const lat = position.coords.latitude;
       const lng = position.coords.longitude;
@@ -585,12 +592,23 @@ export default function TownConnectPassenger({
         throw new Error("Could not identify your address. Please enter it manually.");
       }
 
+      const address = data.address.trim().slice(0, 500);
+
+      if (!window.confirm(
+        `Detected pickup address:\n\n${address}\n\nGPS accuracy: approximately ${Math.round(position.coords.accuracy)} metres.\n\nIs this your correct pickup location?`
+      )) {
+        setNotice("Location not applied. Try again or enter your pickup address manually.");
+        return;
+      }
+
       resetSearch();
-      setPickup(data.address.trim().slice(0, 500));
+      setPickup(address);
       setPickupGps({ lat, lng });
-      setNotice("Pickup location found. Please check your address.");
-    } catch {
-      setError("Could not detect your pickup address. You can still enter it manually.");
+      setNotice("Pickup address and GPS location saved.");
+    } catch (e) {
+      setError(e instanceof Error
+        ? e.message
+        : "Could not detect your location. Enable precise location or enter your address manually.");
     } finally {
       setLocating(false);
     }
