@@ -3683,7 +3683,8 @@ require("./regionalConnect")(
   pool,
   authenticateDriver,
   authenticateFarePassenger,
-  requireRouteXAdmin
+  requireRouteXAdmin,
+  routeXCachedRoadRoute
 );
 
 const registerDriverMembershipRoutes = require("./driverMembership");

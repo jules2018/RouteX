@@ -499,8 +499,14 @@ export default function TownConnectDriver() {
     finally {actionLock.current = false; setActing(false);}
   };
 
-  const returnEarliest = (d: any) => Math.ceil(Math.max(earliestDeparture(), new Date(d.arrived_at || d.estimated_arrival_at || new Date(new Date(d.departure_at).getTime() + 7200000)).getTime() + 1800000) / 300000) * 300000;
+  const returnEarliest = (d: any) => Math.ceil(Math.max(earliestDeparture(), new Date(d.arrived_at || d.estimated_arrival_at).getTime() + 1800000) / 300000) * 300000;
   const prepareReturn = (d: any) => {
+    if (!d.arrived_at && !d.estimated_arrival_at) {
+      setDeparturesError(
+        "The outbound arrival estimate is unavailable."
+      );
+      return;
+    }
     const reverse = routes.find(r => r.origin_town === d.destination_town && r.destination_town === d.origin_town);
     if (!reverse) {setDeparturesError("No approved return route."); return;}
     const max = Math.min(6, Number(reverse.maximum_seats));
@@ -752,7 +758,11 @@ export default function TownConnectDriver() {
           : {}),
         route_id: Number(route.route_id),
         departure_at: new Date(departure).toISOString(),
-        estimated_arrival_at: new Date(departure + 120 * 60000).toISOString(),
+        ...(preview ? {
+          estimated_arrival_at: new Date(
+            departure + 120 * 60000
+          ).toISOString()
+        } : {}),
         seats_offered: seats,
         minimum_passengers: minimum,
         pickup_point: route.origin_town,
@@ -871,7 +881,7 @@ export default function TownConnectDriver() {
       Town Connect
     </h2>
     <p className="text-[10px] opacity-60">
-      Upington &harr; Kakamas
+      Travel between towns
     </p>
   </div>
   <div className="flex items-center gap-3">
