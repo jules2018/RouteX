@@ -8,10 +8,69 @@ module.exports = function registerRegionalConnect(
   pool,
   authenticateDriver,
   authenticatePassenger,
-  requireRouteXAdmin
+  requireRouteXAdmin,
+  routeXCachedRoadRoute
 ) {
 
   const base = "/regional-connect";
+
+  async function calculateRegionalArrival(
+    routeId, departure, db = pool
+  ) {
+    const result = await db.query(`
+      SELECT
+        o.latitude AS origin_lat,
+        o.longitude AS origin_lng,
+        t.latitude AS destination_lat,
+        t.longitude AS destination_lng
+      FROM public.routex_regional_routes r
+      JOIN public.routex_regional_towns o
+        ON o.town_name = r.origin_town
+      JOIN public.routex_regional_towns t
+        ON t.town_name = r.destination_town
+      WHERE r.id = $1
+        AND r.is_active = true
+    `, [routeId]);
+
+    const town = result.rows[0];
+
+    if (!town) {
+      regionalError(
+        "Journey routing is not configured for this route."
+      );
+    }
+
+    const road = await routeXCachedRoadRoute([
+      {
+        lat: Number(town.origin_lat),
+        lng: Number(town.origin_lng)
+      },
+      {
+        lat: Number(town.destination_lat),
+        lng: Number(town.destination_lng)
+      }
+    ], 300000);
+
+    const seconds = Number(road?.duration);
+
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+      const error = new Error(
+        "Journey routing is temporarily unavailable. Please try again."
+      );
+      error.code = "REGIONAL_ROUTING_UNAVAILABLE";
+      throw error;
+    }
+
+    // Allow additional time for passenger collection
+    // and drop-off within the towns.
+    const durationMinutes =
+      Math.ceil(seconds / 60) + 30;
+
+    return new Date(
+      new Date(departure).getTime() +
+      durationMinutes * 60000
+    );
+  }
 
   function validId(value) {
     return /^[1-9]\d*$/.test(String(value)) &&
@@ -25,6 +84,12 @@ module.exports = function registerRegionalConnect(
         await fn(req, res);
       } catch (error) {
         console.error("REGIONAL CONNECT:", error.code || "unknown");
+
+        if (error.code === "REGIONAL_ROUTING_UNAVAILABLE") {
+          return res.status(503).json({
+            error: error.message
+          });
+        }
 
         if (error.code === "P0001") {
           return res.status(409).json({
@@ -193,7 +258,7 @@ module.exports = function registerRegionalConnect(
       const seats = Number(seats_offered);
       const minimum = Number(minimum_passengers);
       const departure = new Date(departure_at);
-      const arrival = new Date(estimated_arrival_at);
+
 
       if (
         !validId(route_id) ||
@@ -206,13 +271,9 @@ module.exports = function registerRegionalConnect(
           luggage_policy, luggage_notes
         ) ||
         typeof departure_at !== "string" ||
-        typeof estimated_arrival_at !== "string" ||
         !/(Z|[+-]\d{2}:\d{2})$/i.test(departure_at) ||
-        !/(Z|[+-]\d{2}:\d{2})$/i.test(estimated_arrival_at) ||
         !Number.isFinite(departure.getTime()) ||
-        !Number.isFinite(arrival.getTime()) ||
         departure.getTime() <= Date.now() + 3600000 ||
-        arrival <= departure ||
         typeof pickup_point !== "string" ||
         typeof dropoff_point !== "string" ||
         !pickup_point.trim() ||
@@ -224,6 +285,10 @@ module.exports = function registerRegionalConnect(
           error: "Check departure time, capacity and journey details."
         });
       }
+
+      const arrival = await calculateRegionalArrival(
+        route_id, departure
+      );
 
       const client = await pool.connect();
 
@@ -2175,10 +2240,9 @@ module.exports = function registerRegionalConnect(
       if (
         !validId(outboundId) ||
         !validDate(departure_at) ||
-        !validDate(estimated_arrival_at) ||
+
         Date.parse(departure_at) <= Date.now() + 3600000 ||
-        Date.parse(estimated_arrival_at) <=
-          Date.parse(departure_at) ||
+
         !Number.isInteger(seats) ||
         seats < 1 || seats > 6 ||
         !Number.isInteger(minimum) ||
@@ -2270,10 +2334,14 @@ module.exports = function registerRegionalConnect(
           const arrival = outbound.arrived_at
             || outbound.estimated_arrival_at;
 
-          const earliestReturn = arrival
-            ? new Date(arrival).getTime() + 1800000
-            : new Date(outbound.departure_at)
-                .getTime() + 9000000;
+          if (!arrival) {
+            regionalError(
+              "The outbound arrival estimate is unavailable."
+            );
+          }
+
+          const earliestReturn =
+            new Date(arrival).getTime() + 1800000;
 
           if (
             Date.parse(departure_at) < earliestReturn
@@ -2302,6 +2370,12 @@ module.exports = function registerRegionalConnect(
             );
           }
 
+          const returnArrival = await calculateRegionalArrival(
+            reverse.rows[0].id,
+            departure_at,
+            client
+          );
+
           // Existing publishing function validates
           // approval, capacity, fares and conflicts.
           const published = await client.query(`
@@ -2321,7 +2395,7 @@ module.exports = function registerRegionalConnect(
             driverId,
             reverse.rows[0].id,
             departure_at,
-            estimated_arrival_at,
+            returnArrival.toISOString(),
             seats,
             pickup_point.trim(),
             dropoff_point.trim(),

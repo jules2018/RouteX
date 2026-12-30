@@ -915,7 +915,7 @@ export default function TownConnectPassenger({
     <div>
       <h2 className="text-lg font-bold">Town Connect</h2>
       <p className="mt-0.5 text-[11px] text-[#ffc2ad]">
-        Upington &harr; Kakamas
+        Travel between towns
       </p>
         </div>
 
@@ -1420,6 +1420,28 @@ export default function TownConnectPassenger({
   </div>
 
 
+
+  <div className="ml-6 py-1">
+    <select
+      aria-label="Travel route"
+      value={routeId}
+      disabled={busy || !!chosenDeparture}
+      className={field}
+      onChange={e => {
+        setRouteId(e.target.value);
+        setPickup("");
+        setPickupGps(null);
+        setDropoff("");
+        resetSearch();
+      }}
+    >
+      {routes.map(r => (
+        <option key={r.id} value={String(r.id)}>
+          {r.origin_town} - {r.destination_town}
+        </option>
+      ))}
+    </select>
+  </div>
 
   <div className="ml-6 flex items-center gap-2"><div className="flex-1 border-t border-slate-300/60 dark:border-white/10"/><button
     type="button"
