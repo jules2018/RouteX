@@ -1237,13 +1237,7 @@ export default function TownConnectDriver() {
               {r.origin_town} &harr; {r.destination_town}
             </p>
 
-            <p className="mt-1 text-xs font-semibold text-[#ef6849]">
-              R{Number(
-                r.vehicle_category === "xl"
-                  ? r.xl_seat_fare
-                  : r.standard_seat_fare
-              ).toFixed(0)} per seat
-            </p>
+
 
             <p className="mt-1 text-[10px] opacity-70">
               {!r.route_active
