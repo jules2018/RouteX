@@ -1111,7 +1111,7 @@ export default function TownConnectDriver() {
       setOpenDeparture(null);
     }}
   >
-    My departures
+    Departures
   </button>
 
   <button
@@ -1121,7 +1121,7 @@ export default function TownConnectDriver() {
         : "border-transparent opacity-70")}
     onClick={() => setTab("demand")}
   >
-    Travel demand
+    Trip Requests
   </button>
   <button
     className={"border-b-2 py-3 text-xs font-semibold transition-colors " +

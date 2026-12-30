@@ -1280,7 +1280,7 @@ const response = await fetch(
               <span className="min-w-0 flex-1">
                 <span className="block text-[9px] font-bold uppercase tracking-wider text-[#ef6849]">Extra earning opportunity</span>
                 <span className="mt-1 block text-[17px] font-semibold">Town Connect</span>
-                <span className="mt-1 block text-[11px] opacity-70">Upington &harr; Kakamas</span>
+                <span className="mt-1 block text-[11px] opacity-70">Earn by travelling between towns</span>
               </span>
 
               <span className="text-xl text-[#ef6849]">&rsaquo;</span>

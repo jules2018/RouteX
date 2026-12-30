@@ -1224,7 +1224,7 @@ export default function PassengerPortalPage() {
                   <circle cx="19" cy="19" r="3"/>
                   <path d="M8 5h9a4 4 0 0 1 0 8H7a3 3 0 0 0 0 6h9"/>
                 </svg>
-                <span>Upington &harr; Kakamas</span>
+                <span>Affordable travel between towns</span>
               </button>
             )}
             <button type="button" className="rx-menu-link" onClick={() => {setSidebarOpen(false);document.getElementById("routex-profile-photo")?.click();}}>
@@ -1386,7 +1386,7 @@ export default function PassengerPortalPage() {
                 <span className="min-w-0 flex-1">
                   <strong className="block text-[16px] font-semibold">Town Connect</strong>
                   <small className="mt-1 block text-xs text-[#7c8797] dark:text-[#a7b0bd]">
-                    Upington &harr; Kakamas
+                    Affordable travel between towns
                   </small>
                 </span>
                 <span className="text-[#9aa5b3]">&rarr;</span>
