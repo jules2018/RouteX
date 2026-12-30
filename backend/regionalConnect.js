@@ -203,7 +203,8 @@ module.exports = function registerRegionalConnect(
     requireEnabled,
     handle(async (req, res) => {
       const result = await pool.query(`
-        SELECT rd.id, rd.route_id, rd.status,
+        SELECT rd.id, r.id AS route_id,
+               COALESCE(rd.status, 'available') AS status,
                r.origin_town, r.destination_town,
                r.standard_seat_fare, r.xl_seat_fare,
                r.standard_private_fare, r.xl_private_fare,
@@ -222,14 +223,15 @@ module.exports = function registerRegionalConnect(
                  THEN d.passenger_capacity
                  ELSE LEAST(d.passenger_capacity, 4)
                END AS maximum_seats
-        FROM public.routex_regional_drivers rd
-        JOIN public.routex_regional_routes r
-          ON r.id = rd.route_id
-        JOIN public.drivers d
-          ON d.id = rd.driver_id
-        WHERE rd.driver_id = $1
+        FROM public.routex_regional_routes r
+        CROSS JOIN public.drivers d
+        LEFT JOIN public.routex_regional_drivers rd
+          ON rd.route_id = r.id
+          AND rd.driver_id = d.id
+        WHERE d.id = $1
           AND d.role = 'driver'
-        ORDER BY r.origin_town
+          AND (r.is_active = true OR rd.id IS NOT NULL)
+        ORDER BY r.origin_town, r.destination_town
       `, [req.authenticatedDriverId]);
 
       res.json(result.rows);
