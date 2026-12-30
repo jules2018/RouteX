@@ -1365,6 +1365,119 @@ export default function TownConnectPassenger({
 
 <div className="rx-surface space-y-3 p-3">
 
+  <div className="space-y-2 pb-3 border-b border-slate-300/60 dark:border-white/10">
+
+    <p className="text-[10px] font-bold uppercase tracking-wider text-[#65758b] dark:text-white/60">
+      Select your journey
+    </p>
+
+    <div className="grid grid-cols-[minmax(0,1fr)_36px_minmax(0,1fr)] items-end gap-2">
+
+      <div className="min-w-0">
+        <label className="mb-1 block text-[9px] font-bold uppercase tracking-wider text-[#65758b] dark:text-white/60">
+          From
+        </label>
+
+        <select
+          aria-label="Departure town"
+          value={route?.origin_town || ""}
+          disabled={busy || locating || !!chosenDeparture}
+          className="rx-inset w-full min-w-0 rounded-xl bg-transparent px-2 py-3 text-xs font-semibold text-[#263750] outline-none dark:text-white"
+          onChange={e => {
+            const next = routes.find(r =>
+              r.origin_town === e.target.value &&
+              r.destination_town === route?.destination_town
+            ) || routes.find(r =>
+              r.origin_town === e.target.value
+            );
+
+            if (!next) return;
+
+            setRouteId(String(next.id));
+            setPickup("");
+            setPickupGps(null);
+            setDropoff("");
+            resetSearch();
+          }}
+        >
+          {Array.from(new Set(
+            routes.map(r => r.origin_town)
+          )).sort().map(town => (
+            <option key={town} value={town}
+              className="bg-[#e9edf5] text-[#263750] dark:bg-[#292e37] dark:text-white">
+              {town}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <button
+        type="button"
+        aria-label="Reverse journey"
+        disabled={
+          busy || locating || !!chosenDeparture ||
+          !routes.some(r =>
+            r.origin_town === route?.destination_town &&
+            r.destination_town === route?.origin_town
+          )
+        }
+        onClick={() => {
+          const reverse = routes.find(r =>
+            r.origin_town === route?.destination_town &&
+            r.destination_town === route?.origin_town
+          );
+
+          if (!reverse) return;
+
+          setRouteId(String(reverse.id));
+          setPickup("");
+          setPickupGps(null);
+          setDropoff("");
+          resetSearch();
+        }}
+        className="mb-1 flex h-9 w-9 items-center justify-center rounded-full bg-[#e9edf5] text-[#ef6849] shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] transition active:scale-95 active:shadow-inner disabled:opacity-40 dark:bg-[#292e37] dark:shadow-[4px_4px_9px_#161a21,-4px_-4px_9px_#3b424e]"
+      >
+        <svg width="19" height="19" viewBox="0 0 24 24"
+          fill="none" stroke="currentColor"
+          strokeWidth="1.8" strokeLinecap="round"
+          strokeLinejoin="round">
+          <path d="M4 7h15m-4-4 4 4-4 4"/>
+          <path d="M20 17H5m4-4-4 4 4 4"/>
+        </svg>
+      </button>
+
+      <div className="min-w-0">
+        <label className="mb-1 block text-[9px] font-bold uppercase tracking-wider text-[#65758b] dark:text-white/60">
+          To
+        </label>
+
+        <select
+          aria-label="Destination town"
+          value={routeId}
+          disabled={busy || locating || !!chosenDeparture}
+          className="rx-inset w-full min-w-0 rounded-xl bg-transparent px-2 py-3 text-xs font-semibold text-[#263750] outline-none dark:text-white"
+          onChange={e => {
+            setRouteId(e.target.value);
+            setPickup("");
+            setPickupGps(null);
+            setDropoff("");
+            resetSearch();
+          }}
+        >
+          {routes.filter(r =>
+            r.origin_town === route?.origin_town
+          ).map(r => (
+            <option key={r.id} value={String(r.id)}
+              className="bg-[#e9edf5] text-[#263750] dark:bg-[#292e37] dark:text-white">
+              {r.destination_town}
+            </option>
+          ))}
+        </select>
+      </div>
+
+    </div>
+  </div>
+
   <div className="flex items-center gap-3">
     <span className="h-3 w-3 shrink-0 rounded-full border-[3px] border-[#263750] dark:border-white"/>
 
@@ -1421,49 +1534,7 @@ export default function TownConnectPassenger({
 
 
 
-  <div className="ml-6 py-1">
-    <select
-      aria-label="Travel route"
-      value={routeId}
-      disabled={busy || !!chosenDeparture}
-      className={field}
-      onChange={e => {
-        setRouteId(e.target.value);
-        setPickup("");
-        setPickupGps(null);
-        setDropoff("");
-        resetSearch();
-      }}
-    >
-      {routes.map(r => (
-        <option key={r.id} value={String(r.id)}>
-          {r.origin_town} - {r.destination_town}
-        </option>
-      ))}
-    </select>
-  </div>
 
-  <div className="ml-6 flex items-center gap-2"><div className="flex-1 border-t border-slate-300/60 dark:border-white/10"/><button
-    type="button"
-    disabled={routes.length < 2 || !!chosenDeparture}
-    onClick={() => {
-      const reverse = routes.find(r =>
-        r.origin_town === route?.destination_town &&
-        r.destination_town === route?.origin_town
-      );
-
-      if (!reverse) return;
-
-      setRouteId(String(reverse.id));
-      setPickup("");
-      setPickupGps(null);
-      setDropoff("");
-      resetSearch();
-    }}
-    className="rounded-[10px] bg-[#e9edf5] px-3 py-1.5 text-[11px] font-bold text-[#ef6849] shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:bg-[#292e37] dark:shadow-[4px_4px_9px_#161a21,-4px_-4px_9px_#3b424e] transition active:scale-95 active:shadow-inner disabled:opacity-40"
-  >
-    &#8645; Reverse
-  </button></div>
 
   <div className="flex items-center gap-3">
     <span className="h-3 w-3 shrink-0 rounded bg-[#ff6846]"/>
