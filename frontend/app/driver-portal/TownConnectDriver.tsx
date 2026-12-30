@@ -67,6 +67,11 @@ export default function TownConnectDriver() {
   const [departuresLoading, setDeparturesLoading] = useState(false);
   const [departuresError, setDeparturesError] = useState("");
   const [routes, setRoutes] = useState<DriverRoute[]>([]);
+  const [applicationRoutes, setApplicationRoutes] = useState<DriverRoute[]>([]);
+  const [applicationsLoading, setApplicationsLoading] = useState(false);
+  const [applicationBusy, setApplicationBusy] = useState<string | null>(null);
+  const [applicationError, setApplicationError] = useState("");
+  const applicationLock = useRef(false);
   const [preview, setPreview] = useState(false);
   const [loadingRoutes, setLoadingRoutes] = useState(true);
   const [publishing, setPublishing] = useState(false);
@@ -512,6 +517,96 @@ export default function TownConnectDriver() {
     const max = Math.min(6, Number(reverse.maximum_seats));
     setReturnFrom(d); setDirection(String(reverse.route_id)); setSeats(max); setMinimum(Math.min(3,max));
     setDeparture(returnEarliest(d)); setError(""); setNotice(""); setTab("publish");
+  };
+
+  const loadApplicationRoutes = async () => {
+    setApplicationsLoading(true);
+    setApplicationError("");
+
+    try {
+      if (preview) {
+        setApplicationRoutes(routes);
+        return;
+      }
+
+      const token = localStorage.getItem("driverToken");
+      if (!token) throw new Error("Please sign in again.");
+
+      const response = await fetch(
+        `${API_URL}/regional-connect/driver/routes`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store"
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !Array.isArray(result)) {
+        throw new Error(result.error || "Unable to load routes.");
+      }
+
+      setApplicationRoutes(result);
+
+      setRoutes(result.filter((r: DriverRoute) =>
+        r.status === "approved" &&
+        r.route_active === true &&
+        Number(r.maximum_seats) >= 1
+      ));
+
+    } catch (e) {
+      setApplicationError(
+        e instanceof Error ? e.message : "Unable to load routes."
+      );
+    } finally {
+      setApplicationsLoading(false);
+    }
+  };
+
+  const applyForRoute = async (r: DriverRoute) => {
+    if (applicationLock.current || r.status !== "available" ||
+        !r.route_active || preview) return;
+
+    applicationLock.current = true;
+    setApplicationBusy(String(r.route_id));
+    setApplicationError("");
+
+    try {
+      const token = localStorage.getItem("driverToken");
+      if (!token) throw new Error("Please sign in again.");
+
+      const response = await fetch(
+        `${API_URL}/regional-connect/driver/apply`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({ route_id: Number(r.route_id) })
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error || "Application failed.");
+      }
+
+      setApplicationRoutes(current => current.map(item =>
+        String(item.route_id) === String(r.route_id)
+          ? { ...item, status: "pending" }
+          : item
+      ));
+
+    } catch (e) {
+      setApplicationError(
+        e instanceof Error ? e.message : "Application failed."
+      );
+    } finally {
+      applicationLock.current = false;
+      setApplicationBusy(null);
+    }
   };
 
   const planDemandDeparture = (item: any) => {
@@ -1005,7 +1100,7 @@ export default function TownConnectDriver() {
   </div>
 </div>
 
-<nav className="grid grid-cols-3 border-b border-[#cbd3df] dark:border-[#424b59]">
+<nav className="grid grid-cols-4 border-b border-[#cbd3df] dark:border-[#424b59]">
   <button
     className={"border-b-2 py-3 text-xs font-semibold transition-colors " +
       (tab === "departures"
@@ -1038,11 +1133,130 @@ export default function TownConnectDriver() {
       setOpenDeparture(null);
     }}
   >
-    Journey history
+    History
+  </button>
+
+  <button
+    type="button"
+    className={"border-b-2 py-3 text-xs font-semibold transition-colors " +
+      (tab === "routes"
+        ? "border-[#ef6849] text-[#ef6849]"
+        : "border-transparent opacity-70")}
+    onClick={() => {
+      setTab("routes");
+      void loadApplicationRoutes();
+    }}
+  >
+    My Routes
   </button>
 </nav>
 
-{tab !== "publish" && (
+{tab === "routes" && (
+  <section className="space-y-3 py-2">
+
+    <div className="flex items-center justify-between gap-3">
+      <div>
+        <h2 className="text-lg font-bold">My Routes</h2>
+        <p className="mt-1 text-xs opacity-70">
+          Apply for routes you would like to operate.
+        </p>
+      </div>
+
+      <button
+        type="button"
+        disabled={applicationsLoading || !!applicationBusy}
+        onClick={() => void loadApplicationRoutes()}
+        className="rounded-xl bg-[#e9edf5] px-3 py-2 text-xs font-semibold text-[#ef6849] shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:bg-[#292e37] dark:shadow-none disabled:opacity-40"
+      >
+        Refresh
+      </button>
+    </div>
+
+    {applicationError && (
+      <p role="alert" className="text-xs text-red-600 dark:text-red-300">
+        {applicationError}
+      </p>
+    )}
+
+    {applicationsLoading && (
+      <p className="py-3 text-center text-xs opacity-70">
+        Loading routes...
+      </p>
+    )}
+
+    {!applicationsLoading && !applicationRoutes.length && (
+      <p className="py-3 text-center text-xs opacity-70">
+        No routes available.
+      </p>
+    )}
+
+    {!applicationsLoading && applicationRoutes.map(r => (
+      <div
+        key={r.route_id}
+        className="rounded-[18px] bg-[#e9edf5] p-3 shadow-[5px_5px_12px_#c7cbd4,-5px_-5px_12px_#ffffff] dark:bg-[#292e37] dark:shadow-[5px_5px_12px_#161a21,-5px_-5px_12px_#3b424e]"
+      >
+        <div className="flex items-center justify-between gap-3">
+
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold text-[#263750] dark:text-white">
+              {r.origin_town} &rarr; {r.destination_town}
+            </p>
+
+            <p className="mt-1 text-xs font-semibold text-[#ef6849]">
+              R{Number(
+                r.vehicle_category === "xl"
+                  ? r.xl_seat_fare
+                  : r.standard_seat_fare
+              ).toFixed(0)} per seat
+            </p>
+
+            <p className="mt-1 text-[10px] opacity-70">
+              {!r.route_active
+                ? "Route inactive"
+                : r.status === "approved"
+                  ? "Approved to publish departures"
+                  : r.status === "pending"
+                    ? "Awaiting approval"
+                    : r.status === "available"
+                      ? "Available for application"
+                      : "Contact RouteX support"}
+            </p>
+          </div>
+
+          {r.route_active && r.status === "available" ? (
+            <button
+              type="button"
+              disabled={!!applicationBusy || preview}
+              onClick={() => void applyForRoute(r)}
+              className="shrink-0 rounded-xl bg-[#ef6849] px-4 py-2.5 text-xs font-bold text-white transition active:scale-95 disabled:opacity-40"
+            >
+              {applicationBusy === String(r.route_id)
+                ? "Applying..."
+                : "Apply"}
+            </button>
+          ) : (
+            <span className={"shrink-0 rounded-lg px-2.5 py-2 text-[10px] font-bold capitalize " +
+              (r.status === "approved" && r.route_active
+                ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300"
+                : "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-200")}>
+              {r.route_active ? r.status : "Inactive"}
+            </span>
+          )}
+
+        </div>
+      </div>
+    ))}
+
+    <p className="px-1 text-[10px] opacity-70">
+      Applications require RouteX approval and applicable operating
+      licences. Apply for both directions if you intend to offer
+      return journeys.
+    </p>
+
+  </section>
+)}
+
+{tab !== "publish" && tab !== "routes" && (
   <div className="flex justify-end py-1">
     <button
       className="flex items-center gap-2 rounded-full bg-[#ef6849] px-4 py-2.5 text-xs font-semibold text-white shadow-[4px_4px_9px_rgba(0,0,0,0.16)] transition active:scale-95"
