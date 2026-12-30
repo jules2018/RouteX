@@ -264,9 +264,9 @@ export default function TownConnectAdmin({
     const action = status === "approved" ? "Approve" : "Reject";
 
     const confirmed = window.confirm(
-      `${action} ${driver.full_name} for ${driver.origin_town} to ${driver.destination_town}?` +
+      `${action} ${driver.full_name} for the corridor between ${driver.origin_town} and ${driver.destination_town}?` +
       (status === "approved"
-        ? "\nConfirm the required operating licence and driver documents have been checked."
+        ? "\nConfirm operating licence coverage for both directions and driver documents have been checked."
         : "")
     );
 
@@ -498,13 +498,29 @@ export default function TownConnectAdmin({
                 <Empty text="No matching regional driver applications." />
               )}
 
-              {visibleDrivers.map(driver => (
+              {Array.from<DataRow>(
+                (visibleDrivers as DataRow[]).reduce<Map<string, DataRow>>((groups, driver) => {
+                  const key = JSON.stringify([
+                    driver.driver_id,
+                    ...[driver.origin_town, driver.destination_town].sort()
+                  ]);
+                  const previous = groups.get(key);
+
+                  if (!previous ||
+                      (driver.status === "pending" &&
+                       previous.status !== "pending")) {
+                    groups.set(key, driver);
+                  }
+
+                  return groups;
+                }, new Map<string, DataRow>()).values()
+              ).map(driver => (
                 <article key={driver.id} className={panel}>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="font-bold">{driver.full_name}</h3>
                       <p className="mt-1 text-sm text-slate-400">
-                        {driver.origin_town} &rarr; {driver.destination_town}
+                        {driver.origin_town} &harr; {driver.destination_town}
                       </p>
                     </div>
                     <Status value={driver.status} />
@@ -528,7 +544,7 @@ export default function TownConnectAdmin({
                       <button
                         disabled={saving || loading}
                         onClick={() => void decide(driver, "approved")}
-                        className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold disabled:opacity-40"
+                        className="rounded-xl bg-gradient-to-br from-[#36ef83] to-[#13c65b] px-5 py-2.5 text-xs font-bold text-[#064b25] shadow-[5px_5px_10px_#151922,-4px_-4px_9px_#394453] transition active:scale-95 active:shadow-inner disabled:opacity-40"
                       >
                         Approve
                       </button>

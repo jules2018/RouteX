@@ -172,20 +172,63 @@ module.exports = function registerRegionalConnect(
         });
       }
 
-      const result = await pool.query(`
-        INSERT INTO public.routex_regional_drivers
-          (driver_id, route_id, status)
-        SELECT d.id, r.id, 'pending'
-        FROM public.drivers d
-        CROSS JOIN public.routex_regional_routes r
-        WHERE d.id = $1
-          AND d.role = 'driver'
-          AND r.id = $2
-          AND r.is_active = true
-        ON CONFLICT (driver_id, route_id)
-        DO NOTHING
-        RETURNING *
-      `, [driverId, routeId]);
+      const result = await regionalTransaction(async client => {
+        await client.query(
+          "SELECT id FROM public.drivers WHERE id = $1 FOR UPDATE",
+          [driverId]
+        );
+
+        const corridor = await client.query(`
+          SELECT r.id
+          FROM public.routex_regional_routes selected
+          JOIN public.routex_regional_routes r
+            ON (
+              (r.origin_town = selected.origin_town
+               AND r.destination_town = selected.destination_town)
+              OR
+              (r.origin_town = selected.destination_town
+               AND r.destination_town = selected.origin_town)
+            )
+          WHERE selected.id = $1
+            AND selected.is_active = true
+            AND r.is_active = true
+          ORDER BY r.id
+          FOR SHARE OF r
+        `, [routeId]);
+
+        if (corridor.rowCount !== 2) {
+          regionalError("Both directions must be active.");
+        }
+
+        const ids = corridor.rows.map(r => r.id);
+
+        const blocked = await client.query(`
+          SELECT id
+          FROM public.routex_regional_drivers
+          WHERE driver_id = $1
+            AND route_id = ANY($2::bigint[])
+            AND status IN ('rejected', 'suspended')
+        `, [driverId, ids]);
+
+        if (blocked.rowCount) {
+          regionalError("Please contact RouteX support.");
+        }
+
+        return client.query(`
+          INSERT INTO public.routex_regional_drivers
+            (driver_id, route_id, status)
+          SELECT d.id, r.id, 'pending'
+          FROM public.drivers d
+          CROSS JOIN public.routex_regional_routes r
+          WHERE d.id = $1
+            AND d.role = 'driver'
+            AND r.id = ANY($2::bigint[])
+            AND r.is_active = true
+          ON CONFLICT (driver_id, route_id)
+          DO NOTHING
+          RETURNING *
+        `, [driverId, ids]);
+      });
 
       if (!result.rowCount) {
         return res.status(409).json({
@@ -683,18 +726,82 @@ module.exports = function registerRegionalConnect(
         });
       }
 
-      const result = await pool.query(`
-        UPDATE public.routex_regional_drivers
-        SET status = $2,
-            approved_at = CASE
-              WHEN $2 = 'approved' THEN now()
-              ELSE NULL
-            END,
-            updated_at = now()
-        WHERE id = $1
-          AND status = 'pending'
-        RETURNING *
-      `, [id, status]);
+      const result = await regionalTransaction(async client => {
+        const application = await client.query(`
+          SELECT driver_id
+          FROM public.routex_regional_drivers
+          WHERE id = $1
+        `, [id]);
+
+        if (!application.rowCount) {
+          regionalError("Application not found.");
+        }
+
+        await client.query(
+          "SELECT id FROM public.drivers WHERE id = $1 FOR UPDATE",
+          [application.rows[0].driver_id]
+        );
+
+        const corridor = await client.query(`
+          SELECT rd.driver_id, r.id
+          FROM public.routex_regional_drivers rd
+          JOIN public.routex_regional_routes selected
+            ON selected.id = rd.route_id
+          JOIN public.routex_regional_routes r
+            ON (
+              (r.origin_town = selected.origin_town
+               AND r.destination_town = selected.destination_town)
+              OR
+              (r.origin_town = selected.destination_town
+               AND r.destination_town = selected.origin_town)
+            )
+          WHERE rd.id = $1
+            AND rd.status = 'pending'
+            AND r.is_active = true
+          ORDER BY r.id
+          FOR SHARE OF r
+        `, [id]);
+
+        if (corridor.rowCount !== 2) {
+          regionalError("Pending two-way application not available.");
+        }
+
+        const driverId = corridor.rows[0].driver_id;
+        const ids = corridor.rows.map(r => r.id);
+
+        const existing = await client.query(`
+          SELECT route_id, status
+          FROM public.routex_regional_drivers
+          WHERE driver_id = $1
+            AND route_id = ANY($2::bigint[])
+          FOR UPDATE
+        `, [driverId, ids]);
+
+        if (status === "approved" && (
+          existing.rowCount !== 2 ||
+          existing.rows.some(r =>
+            !["pending", "approved"].includes(r.status)
+          )
+        )) {
+          regionalError(
+            "Both directions must be applied for and eligible before approval."
+          );
+        }
+
+        return client.query(`
+          UPDATE public.routex_regional_drivers
+          SET status = $3,
+              approved_at = CASE
+                WHEN $3 = 'approved' THEN now()
+                ELSE NULL
+              END,
+              updated_at = now()
+          WHERE driver_id = $1
+            AND route_id = ANY($2::bigint[])
+            AND status = 'pending'
+          RETURNING *
+        `, [driverId, ids, status]);
+      });
 
       if (!result.rowCount) {
         return res.status(409).json({

@@ -593,11 +593,7 @@ export default function TownConnectDriver() {
         throw new Error(result.error || "Application failed.");
       }
 
-      setApplicationRoutes(current => current.map(item =>
-        String(item.route_id) === String(r.route_id)
-          ? { ...item, status: "pending" }
-          : item
-      ));
+      await loadApplicationRoutes();
 
     } catch (e) {
       setApplicationError(
@@ -608,6 +604,45 @@ export default function TownConnectDriver() {
       setApplicationBusy(null);
     }
   };
+
+  const corridorGroups = Array.from(
+    applicationRoutes.reduce((groups, r) => {
+      const key = JSON.stringify(
+        [r.origin_town, r.destination_town].sort()
+      );
+      const items = groups.get(key) || [];
+      items.push(r);
+      groups.set(key, items);
+      return groups;
+    }, new Map<string, DriverRoute[]>()).values()
+  ).map(items => {
+    const base = items.find(r => r.origin_town === "Upington")
+      || items[0];
+
+    const active = items.length === 2 &&
+      items.every(r => r.route_active);
+
+    const blocked = items.find(r =>
+      ["rejected", "suspended"].includes(r.status)
+    );
+
+    const available = items.find(r => r.status === "available");
+
+    const status = !active ? "inactive"
+      : blocked ? blocked.status
+      : available ? "available"
+      : items.every(r => r.status === "approved") ? "approved"
+      : "pending";
+
+    return {
+      ...base,
+      route_id: available?.route_id ?? base.route_id,
+      route_active: active,
+      status
+    };
+  }).sort((x, y) =>
+    x.destination_town.localeCompare(y.destination_town)
+  );
 
   const planDemandDeparture = (item: any) => {
     if (publishing || acting || loadingRoutes) return;
@@ -1190,7 +1225,7 @@ export default function TownConnectDriver() {
       </p>
     )}
 
-    {!applicationsLoading && applicationRoutes.map(r => (
+    {!applicationsLoading && corridorGroups.map(r => (
       <div
         key={r.route_id}
         className="rounded-[18px] bg-[#e9edf5] p-3 shadow-[5px_5px_12px_#c7cbd4,-5px_-5px_12px_#ffffff] dark:bg-[#292e37] dark:shadow-[5px_5px_12px_#161a21,-5px_-5px_12px_#3b424e]"
@@ -1199,7 +1234,7 @@ export default function TownConnectDriver() {
 
           <div className="min-w-0 flex-1">
             <p className="text-sm font-bold text-[#263750] dark:text-white">
-              {r.origin_town} &rarr; {r.destination_town}
+              {r.origin_town} &harr; {r.destination_town}
             </p>
 
             <p className="mt-1 text-xs font-semibold text-[#ef6849]">
@@ -1214,11 +1249,11 @@ export default function TownConnectDriver() {
               {!r.route_active
                 ? "Route inactive"
                 : r.status === "approved"
-                  ? "Approved to publish departures"
+                  ? "Both directions approved"
                   : r.status === "pending"
                     ? "Awaiting approval"
                     : r.status === "available"
-                      ? "Available for application"
+                      ? "Both directions included"
                       : "Contact RouteX support"}
             </p>
           </div>
@@ -1228,17 +1263,19 @@ export default function TownConnectDriver() {
               type="button"
               disabled={!!applicationBusy || preview}
               onClick={() => void applyForRoute(r)}
-              className="shrink-0 rounded-xl bg-[#ef6849] px-4 py-2.5 text-xs font-bold text-white transition active:scale-95 disabled:opacity-40"
+              className="shrink-0 rounded-[14px] bg-gradient-to-br from-[#ffe0d5] to-[#f4b29d] px-4 py-3 text-xs font-bold text-[#963e29] shadow-[5px_5px_10px_#c7cbd4,-5px_-5px_10px_#ffffff] transition active:scale-95 active:shadow-inner disabled:opacity-40 dark:from-[#f7b49f] dark:to-[#df8b73] dark:shadow-[5px_5px_10px_#161a21,-5px_-5px_10px_#3b424e]"
             >
               {applicationBusy === String(r.route_id)
                 ? "Applying..."
                 : "Apply"}
             </button>
           ) : (
-            <span className={"shrink-0 rounded-lg px-2.5 py-2 text-[10px] font-bold capitalize " +
+            <span className={"shrink-0 rounded-[12px] px-3 py-2.5 text-[11px] font-bold capitalize shadow-[4px_4px_9px_#c7cbd4,-4px_-4px_9px_#ffffff] dark:shadow-[4px_4px_9px_#161a21,-4px_-4px_9px_#3b424e] " +
               (r.status === "approved" && r.route_active
-                ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300"
-                : "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-200")}>
+                ? "bg-gradient-to-br from-[#36ef83] to-[#13c65b] text-[#064b25]"
+                : r.status === "pending"
+                  ? "bg-gradient-to-br from-[#ffe6a3] to-[#f9c45d] text-[#855000]"
+                  : "bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-200")}>
               {r.route_active ? r.status : "Inactive"}
             </span>
           )}
@@ -1249,8 +1286,7 @@ export default function TownConnectDriver() {
 
     <p className="px-1 text-[10px] opacity-70">
       Applications require RouteX approval and applicable operating
-      licences. Apply for both directions if you intend to offer
-      return journeys.
+      licences. One application covers both directions.
     </p>
 
   </section>
