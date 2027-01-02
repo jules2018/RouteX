@@ -1331,6 +1331,38 @@ async function routeXCachedRoadRoute(points, ttl = 30000) {
   routeXDriverRoutePending.set(coordinates, job);
   try { return await job; } finally { routeXDriverRoutePending.delete(coordinates); }
 }
+// Future reservations are not active assignments. Validate actual route timing
+// under the driver row lock before confirming any additional passenger ride.
+async function routeXDriverScheduleConflict(client, driverId, ride) {
+  const existing = await client.query(`SELECT tb.*,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('lat',bs.latitude,'lng',bs.longitude) ORDER BY bs.stop_order)
+      FROM public.routex_booking_stops bs WHERE bs.booking_id=tb.id),'[]'::jsonb) AS intermediate_stops
+    FROM public.trip_bookings tb WHERE assigned_driver_id=$1
+      AND trip_status IN ('Accepted','In Progress')`, [driverId]);
+  if (!existing.rowCount) return false;
+  const now = Date.now();
+  if (existing.rows.some(r => r.trip_status === 'In Progress' || r.ride_type !== 'scheduled' || !r.scheduled_pickup_at || new Date(r.scheduled_pickup_at).getTime() <= now)) return true;
+  const point = (r, end=false) => end ? {lat:r.dropoff_lat ?? r.destination_lat,lng:r.dropoff_lng ?? r.destination_lng} : {lat:r.pickup_lat,lng:r.pickup_lng};
+  const start = ride.ride_type === 'scheduled' ? new Date(ride.scheduled_pickup_at).getTime() : now;
+  if (!Number.isFinite(start)) return true;
+  const location = await client.query('SELECT current_lat,current_lng,location_updated_at FROM drivers WHERE id=$1',[driverId]);
+  const d = location.rows[0];
+  for (const reserved of existing.rows) {
+    const reservedAt = new Date(reserved.scheduled_pickup_at).getTime();
+    const first = start <= reservedAt ? ride : reserved;
+    const second = first === ride ? reserved : ride;
+    const firstAt = Math.min(start,reservedAt), secondAt = Math.max(start,reservedAt);
+    const points = [point(first), ...(first.intermediate_stops || []), point(first,true), point(second)];
+    if (first === ride && ride.ride_type !== 'scheduled') {
+      if (!d || !d.location_updated_at || now-new Date(d.location_updated_at).getTime()>120000) return true;
+      points.unshift({lat:d.current_lat,lng:d.current_lng});
+    }
+    const route = await routeXCachedRoadRoute(points,15000);
+    if (!route || firstAt + route.duration*1000 + 15*60000 > secondAt) return true;
+  }
+  return false;
+}
+
 async function routeXDriverDistanceFields(driver, request) {
   const pickup = {lat:request.pickup_lat,lng:request.pickup_lng};
   const dropoff = {lat:request.dropoff_lat ?? request.destination_lat,lng:request.dropoff_lng ?? request.destination_lng};
@@ -1979,6 +2011,7 @@ async function notifyDriverOpportunity(kind, entityId, scheduledFare = false) {
           SELECT 1 FROM public.trip_bookings tb
           WHERE tb.assigned_driver_id = d.id
             AND tb.trip_status IN ('Accepted', 'In Progress')
+            AND (tb.trip_status = 'In Progress' OR tb.ride_type IS DISTINCT FROM 'scheduled' OR tb.scheduled_pickup_at IS NULL OR tb.scheduled_pickup_at <= NOW())
         )
         AND NOT EXISTS (
           SELECT 1 FROM public.package_deliveries pd
@@ -2093,6 +2126,7 @@ async function notifyEligibleDriversOfBooking(bookingId, scheduled = false) {
           SELECT 1 FROM public.trip_bookings active
           WHERE active.assigned_driver_id = d.id
             AND active.trip_status IN ('Accepted', 'In Progress')
+            AND (active.trip_status = 'In Progress' OR active.ride_type IS DISTINCT FROM 'scheduled' OR active.scheduled_pickup_at IS NULL OR active.scheduled_pickup_at <= NOW())
         )
         AND NOT EXISTS (
           SELECT 1 FROM public.package_deliveries pd
@@ -2807,6 +2841,7 @@ AND scheduled_pickup_at < ($2::timestamptz + INTERVAL '30 minutes')
               SELECT 1 FROM public.trip_bookings tb
               WHERE tb.assigned_driver_id = d.id
                 AND tb.trip_status IN ('Accepted', 'In Progress')
+            AND (tb.trip_status = 'In Progress' OR tb.ride_type IS DISTINCT FROM 'scheduled' OR tb.scheduled_pickup_at IS NULL OR tb.scheduled_pickup_at <= NOW())
             )
             AND NOT EXISTS (
               SELECT 1 FROM public.package_deliveries pd
@@ -6306,10 +6341,6 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
     }
 
     const activeAssignment = await client.query(`
-      SELECT 1 FROM public.trip_bookings
-      WHERE assigned_driver_id = $1
-        AND trip_status IN ('Accepted', 'In Progress')
-      UNION ALL
       SELECT 1 FROM public.package_deliveries
       WHERE driver_id = $1
         AND status IN ('accepted', 'collected', 'in_transit')
@@ -6385,6 +6416,11 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
     }
 
     const allowanceBooking = pickupAllowanceBooking.rows[0];
+    const scheduleStops = await client.query('SELECT latitude AS lat, longitude AS lng FROM public.routex_booking_stops WHERE booking_id=$1 ORDER BY stop_order',[bookingId]);
+    if (await routeXDriverScheduleConflict(client, driverId, {...allowanceBooking, intermediate_stops:scheduleStops.rows})) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({error:'This ride conflicts with your existing booking.'});
+    }
 
     const approvedMax =
       Number(allowanceBooking.pickup_allowance_max || 0);
@@ -6531,11 +6567,11 @@ app.post("/trip-requests/:id/accept", authenticateDriver, async (req, res) => {
     await client.query(
       `
       UPDATE drivers
-      SET status = 'Busy',
+      SET status = CASE WHEN $2 THEN status ELSE 'Busy' END,
           is_online = true
       WHERE id = $1
       `,
-      [driverId],
+      [driverId, booking.ride_type === 'scheduled'],
     );
 
     await client.query(
@@ -6900,6 +6936,7 @@ async function cancelAcceptedRouteXRide(req, res, actor) {
           SELECT 1 FROM public.trip_bookings tb
           WHERE tb.assigned_driver_id = d.id
             AND tb.trip_status IN ('Accepted','In Progress')
+            AND (tb.trip_status = 'In Progress' OR tb.ride_type IS DISTINCT FROM 'scheduled' OR tb.scheduled_pickup_at IS NULL OR tb.scheduled_pickup_at <= NOW())
         )
         AND NOT EXISTS (
           SELECT 1 FROM public.package_deliveries pd
@@ -6981,6 +7018,7 @@ app.patch(
 );
 
 app.post("/trip-requests/:id/start", authenticateDriver, async (req, res) => {
+  const client = await pool.connect();
   try {
     const bookingId = req.params.id;
     const { driverId } = req.body;
@@ -6996,7 +7034,11 @@ if (String(driverId) !== req.authenticatedDriverId) {
       });
     }
 
-    const result = await pool.query(
+    await client.query('BEGIN');
+    await client.query('SELECT id FROM drivers WHERE id=$1 FOR UPDATE',[driverId]);
+    const conflict = await client.query(`SELECT 1 FROM trip_bookings WHERE assigned_driver_id=$1 AND id<>$2 AND (trip_status='In Progress' OR (trip_status='Accepted' AND (ride_type IS DISTINCT FROM 'scheduled' OR scheduled_pickup_at IS NULL OR scheduled_pickup_at<=NOW()))) UNION ALL SELECT 1 FROM public.package_deliveries WHERE driver_id=$1 AND status IN ('accepted','collected','in_transit') LIMIT 1`,[driverId,bookingId]);
+    if (conflict.rowCount) { await client.query('ROLLBACK'); return res.status(409).json({error:'Complete your active ride or delivery first.'}); }
+    const result = await client.query(
       `
         UPDATE trip_bookings
         SET
@@ -7013,22 +7055,26 @@ if (String(driverId) !== req.authenticatedDriverId) {
     );
 
     if (result.rows.length === 0) {
+      await client.query("ROLLBACK");
       return res.status(409).json({
         error: "This ride cannot be started by this driver.",
       });
     }
 
+    await client.query("UPDATE drivers SET status='Busy' WHERE id=$1",[driverId]);
+    await client.query("COMMIT");
     res.json({
       message: "Trip started",
       booking: result.rows[0],
     });
   } catch (error) {
+    await client.query("ROLLBACK");
     console.error("START RIDE ERROR:", error);
 
     res.status(500).json({
       error: error.message,
     });
-  }
+  } finally { client.release(); }
 });
 app.patch(
   "/trip-requests/:id/stops/:order/progress",
@@ -7696,6 +7742,7 @@ app.get("/ride-request-availability", async (req, res) => {
           SELECT 1 FROM public.trip_bookings tb
           WHERE tb.assigned_driver_id = d.id
             AND tb.trip_status IN ('Accepted', 'In Progress')
+            AND (tb.trip_status = 'In Progress' OR tb.ride_type IS DISTINCT FROM 'scheduled' OR tb.scheduled_pickup_at IS NULL OR tb.scheduled_pickup_at <= NOW())
         )
         AND NOT EXISTS (
           SELECT 1 FROM public.package_deliveries pd
@@ -7834,6 +7881,7 @@ app.get("/available-drivers", async (req, res) => {
          SELECT 1 FROM public.trip_bookings tb
          WHERE tb.assigned_driver_id = drivers.id
            AND tb.trip_status IN ('Accepted', 'In Progress')
+            AND (tb.trip_status = 'In Progress' OR tb.ride_type IS DISTINCT FROM 'scheduled' OR tb.scheduled_pickup_at IS NULL OR tb.scheduled_pickup_at <= NOW())
        )
        AND NOT EXISTS (
          SELECT 1 FROM public.package_deliveries pd
@@ -10941,10 +10989,7 @@ const previousResponse = await client.query(`
           AND COALESCE(ride_type, 'now') = 'now'
           AND trip_status IN ('Waiting', 'Accepted', 'In Progress') LIMIT 1
       `, [passengerId]);
-      const driverRide = await client.query(`
-        SELECT id FROM trip_bookings WHERE assigned_driver_id = $1
-          AND trip_status IN ('Accepted', 'In Progress') LIMIT 1
-      `, [d.id]);
+      const driverRide = {rowCount: await routeXDriverScheduleConflict(client, d.id, request)};
       const driverParcel = await client.query(`
         SELECT id FROM public.package_deliveries WHERE driver_id = $1
           AND status IN ('accepted', 'collected', 'in_transit') LIMIT 1
@@ -11111,7 +11156,7 @@ const previousResponse = await client.query(`
         ]);
       }
 
-await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [d.id]);
+if (request.ride_type !== 'scheduled') await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [d.id]);
       await client.query(`
         UPDATE routex_fare_requests
         SET status = 'confirmed', selected_driver_id = $2, agreed_fare = $3,
@@ -11155,6 +11200,7 @@ await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [d.id]);
     if (!request.rowCount) {await client.query('ROLLBACK');return res.status(409).json({error:'Offer is no longer open.'});}
     const d=driver.rows[0],r=request.rows[0];
     if ((r.ride_type === "scheduled" && req.body.supports_scheduled_offers !== true) || !negotiatedWindowOpen(r)) { await client.query('ROLLBACK'); return res.status(409).json({error:'Scheduled matching is not open.'}); }
+    if (response === 'counter' && await routeXDriverScheduleConflict(client,d.id,r)) { await client.query('ROLLBACK'); return res.status(409).json({error:'This ride conflicts with your existing booking.'}); }
     if (response === 'counter' &&
         !matchesRegionalRouteAcknowledgement(
           r, req.body?.acknowledged_stops
@@ -11736,10 +11782,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
         AND COALESCE(ride_type,'now') = 'now'
         AND trip_status IN ('Waiting','Accepted','In Progress') LIMIT 1
     `, [req.farePassengerId]);
-    const driverRide = await client.query(`
-      SELECT id FROM trip_bookings WHERE assigned_driver_id = $1
-          AND trip_status IN ('Accepted', 'In Progress') LIMIT 1
-    `, [driverId]);
+    const driverRide = {rowCount: await routeXDriverScheduleConflict(client, driverId, request)};
     const driverParcel = await client.query(`
       SELECT id FROM public.package_deliveries WHERE driver_id = $1
         AND status IN ('accepted','collected','in_transit') LIMIT 1
@@ -11809,7 +11852,7 @@ app.post('/regional-fare-requests/:id/confirm', fareOffersEnabled, authenticateF
         error: 'Your loyalty reward availability has changed. Please review the updated fare.'
       });
     }
-    await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [driverId]);
+    if (request.ride_type !== 'scheduled') await client.query(`UPDATE drivers SET status = 'Busy' WHERE id = $1`, [driverId]);
     await client.query(`
       UPDATE routex_fare_requests
       SET status = 'confirmed', selected_driver_id = $2, agreed_fare = $3,
